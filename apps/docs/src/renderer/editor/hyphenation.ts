@@ -88,6 +88,19 @@ export function loadHyphenation(dict: string): Promise<boolean> {
 
 const MIN_WORD = 5
 
+/**
+ * Letters Word keeps before and after a break, by pattern set. English breaks
+ * leave at least three letters for the next line (TeX's righthyphenmin 3, which
+ * the patterns alone do not enforce): Word's print PDF of a hyphenated en-US
+ * manuscript ends 273 lines in a word part and never carries a two-letter tail
+ * over ("cod-ed", "employ-ee", "stat-ed" stay whole), while two-letter heads
+ * ("mo-", "or-", "em-") are its most common break.
+ */
+const MIN_FRAGMENTS: Readonly<Record<string, readonly [left: number, right: number]>> = {
+  'en-us': [2, 3],
+  'en-gb': [2, 3],
+}
+
 /** offsets inside `word` where it may break; empty until the dictionary has loaded */
 export function breakPoints(dict: string, word: string): readonly number[] {
   const hyphenate = hyphenators.get(dict)
@@ -102,7 +115,8 @@ export function breakPoints(dict: string, word: string): readonly number[] {
       if (ch === SHY) out.push(offset)
       else offset += ch.length
     }
-    points = out
+    const [left, right] = MIN_FRAGMENTS[dict] ?? [1, 1]
+    points = out.filter((p) => p >= left && word.length - p >= right)
     if (cache.size > 50000) cache.clear()
     cache.set(word, points)
   }
@@ -154,6 +168,8 @@ export interface HyphenationConfig {
   limit: number
   /** Word's hyphenation zone in CSS px; 0 = none */
   zonePx: number
+  /** a page or column never ends in a hyphenated line (useWord2013TrackBottomHyphenation) */
+  bottomWhole: boolean
 }
 
 export type StyleDicts = ReadonlyMap<string, string | null>
@@ -168,6 +184,7 @@ const offConfig = (): HyphenationConfig => ({
   caps: true,
   limit: 0,
   zonePx: 0,
+  bottomWhole: false,
 })
 
 /** the open document's rules for text outside the body editor (text boxes, strips, notes) */
@@ -625,6 +642,7 @@ const sameConfig = (a: HyphenationConfig, b: HyphenationConfig) =>
   a.caps === b.caps &&
   a.limit === b.limit &&
   a.zonePx === b.zonePx &&
+  a.bottomWhole === b.bottomWhole &&
   sameStyleDicts(a.styleDicts, b.styleDicts)
 
 export function setDocHyphenation(config: HyphenationConfig): void {
@@ -633,17 +651,10 @@ export function setDocHyphenation(config: HyphenationConfig): void {
   publishDocHyphenation()
 }
 
-/**
- * Hands the document's hyphenation rules to the editor; the page follows at once.
- * `elsewhere` goes to text boxes, strips and notes: a manual run probes the body alone.
- */
-export function setHyphenation(
-  editor: Editor,
-  config: HyphenationConfig,
-  elsewhere: HyphenationConfig = config,
-): void {
+/** Hands the document's hyphenation rules to the editor and to the text boxes, strips and notes; the page follows at once. */
+export function setHyphenation(editor: Editor, config: HyphenationConfig): void {
   const storage = editor.storage.hyphenation
-  setDocHyphenation(elsewhere)
+  setDocHyphenation(config)
   // a manual run's answers go with the rules they were given under
   if (!hyphenationPluginKey.getState(editor.state)?.skip.length && sameConfig(storage, config))
     return
@@ -674,10 +685,31 @@ export interface ManualCandidate {
 const isBroken = (span: Element) =>
   !span.classList.contains('doc-shy-off') && span.getBoundingClientRect().width > 0.01
 
+/** the rules the editor's text is cut under: its own, or the document's in a text box or a strip */
+export const hyphenationOf = (editor: Editor): Readonly<HyphenationConfig> =>
+  editor.extensionManager.extensions.some(
+    (ext) =>
+      ext.name === 'hyphenation' && (ext.options as { followDocument?: boolean }).followDocument,
+  )
+    ? docConfig
+    : editor.storage.hyphenation
+
+/** whether any word of the text has a place to break under the rules */
+export function hasHyphenWords(doc: ProseMirrorNode, config: HyphenationConfig): boolean {
+  let found = false
+  doc.descendants((node) => {
+    if (found) return false
+    if (!node.isTextblock) return true
+    found = blockHyphenWords(node, config).length > 0
+    return false
+  })
+  return found
+}
+
 /** the first word after `after` that ends a line at one of its candidates */
 export function nextManualCandidate(editor: Editor, after: number): ManualCandidate | null {
   const { view } = editor
-  const config = editor.storage.hyphenation
+  const config = hyphenationOf(editor)
   for (const span of Array.from(view.dom.querySelectorAll('.doc-hyph .doc-shy'))) {
     if (!isBroken(span)) continue
     let pos: number
@@ -731,6 +763,7 @@ interface HyphenationDocFacts {
   consecutiveHyphenLimit?: number
   hyphenationZoneTwips?: number
   compatibilityMode?: number
+  trackBottomHyphenation?: boolean
   docDefaults?: { lang?: string }
   styles?: ReadonlyMap<string, { isDefault?: boolean; type?: string; display?: { lang?: string } }>
 }
@@ -812,5 +845,6 @@ export function hyphenationConfigOf(
     caps: settings.caps,
     limit: settings.limit,
     zonePx: hyphenationZoneApplies(parsed) ? settings.zoneTwips / 15 : 0,
+    bottomWhole: on && parsed.trackBottomHyphenation === true,
   }
 }

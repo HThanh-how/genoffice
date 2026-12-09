@@ -241,7 +241,7 @@ export const TOOLS: ToolSpec[] = [
         kind: OPS_JSON,
         typed: 'docs-ops',
         description:
-          'JSON array of ops, every entry with "op"; target is { "blockIndexes": [n] } or { "nodeType": "docHeading"|"docParagraph"|"docListItem"|"image"|"table", "headingLevel"? }',
+          'JSON array of ops, every entry with "op"; target is { "blockIndexes": [n] } or { "nodeType": "docHeading"|"docParagraph"|"docListItem"|"image"|"table", "headingLevel"? }; findReplace also takes { "scope": "headers"|"footers"|"comments" } or a list of them with "document"',
         required: true,
       },
       'track',
@@ -410,7 +410,7 @@ export const TOOLS: ToolSpec[] = [
     verb: 'check',
     readOnly: true,
     description:
-      'Check a deck-flow file on disk: an outline.json (core hook and page plan) or one page spec, which is checked against outline.json and style.md beside it or one folder up. The deck_* tools call this for you; use it directly when the files were written by other means.',
+      'Check a deck-flow file on disk: an outline.json (core hook and page plan) or one page spec, which is checked against outline.json and style.json beside it or one folder up. The deck_* tools call this for you; use it directly when the files were written by other means.',
     positionals: [{ key: 'file', description: 'path of outline.json or a page .json' }],
     options: ['outline', 'page'],
   },
@@ -476,11 +476,10 @@ export const TOOLS: ToolSpec[] = [
     name: 'search',
     command: 'search',
     openWorld: true,
-    readOnly: true,
     description:
-      'Web search, or image search with images=true, through the provider configured in GenOffice (the query leaves the machine). Image results carry imageUrl, width and height for addPicture / insert_image.',
+      'Web search, or image search with images=true, through the provider configured in GenOffice (the query leaves the machine). Image results carry imageUrl, width and height for addPicture / insert_image; with out=<folder> every image result is also downloaded there and named in its `file`, so it can be looked at before it is put on a page.',
     positionals: [{ key: 'query', description: 'the search query' }],
-    options: ['images', 'max'],
+    options: ['images', 'out', 'max'],
   },
   {
     name: 'image',

@@ -79,6 +79,10 @@ export type PickLinkFileResult = { url: string; name: string; path: string } | n
  */
 export type LinkSourceClaim = { path: string; bookmark?: string } | null
 
+/** what a linked picture can be read from: the three a file holds as they are, and those drawn again as PNG */
+export type LinkPictureMime =
+  'image/png' | 'image/jpeg' | 'image/gif' | 'image/bmp' | 'image/webp' | 'image/tiff'
+
 /** the source of a link read again: a document's bytes or a picture's, or why it could not be read */
 export type LinkSourceResult =
   | { ok: true; kind: 'document'; name: string; dataUrl: string }
@@ -87,7 +91,7 @@ export type LinkSourceResult =
       kind: 'picture'
       name: string
       base64: string
-      mime: 'image/png' | 'image/jpeg' | 'image/gif'
+      mime: LinkPictureMime
     }
   | { ok: false; reason: 'missing' | 'tooLarge' | 'unsupported' | 'password' | 'failed' }
 
@@ -339,6 +343,47 @@ export interface ZoteroCommandResult {
   error?: string
 }
 
+/** a regular item of the Zotero library, as Quick Cite and the library pane list it */
+export interface ZoteroLocalItem {
+  key: string
+  /** the user library's id: the item's URI is http://zotero.org/users/<id>/items/<key> */
+  libraryId: number
+  title: string
+  /** Zotero's own creator summary ("Smith", "Smith and Lee", "Smith et al.") */
+  creators: string
+  year: string
+  itemType: string
+}
+
+export interface ZoteroLocalCollection {
+  key: string
+  name: string
+  parent: string | null
+}
+
+/** one item's CSL-JSON and its citation formatted by Zotero in the requested style */
+export interface ZoteroLocalCiteData {
+  key: string
+  libraryId: number
+  itemData: Record<string, unknown>
+  citation: string
+}
+
+/** off: the local API setting is disabled; unreachable: Zotero is not running */
+/** items per page of a local API listing (the Web API's own maximum) */
+export const ZOTERO_LOCAL_PAGE = 100
+
+/** a page of a listing, with how many items the whole listing holds */
+export interface ZoteroLocalItemPage {
+  items: ZoteroLocalItem[]
+  total: number
+}
+
+export type ZoteroLocalErrorCode = 'off' | 'unreachable' | 'bad-response' | 'bad-request'
+
+export type ZoteroLocalResult<T> =
+  { ok: true; value: T } | { ok: false; errorCode: ZoteroLocalErrorCode; error: string }
+
 export interface ZoteroRendererRequest {
   requestId: string
   command: string
@@ -512,6 +557,16 @@ export interface DesktopApi extends FileManagementBridge {
   /** invoke Zotero's word-processor integration and service its document callbacks */
   zoteroCommand(command: ZoteroCommand): Promise<ZoteroCommandResult>
   onZoteroRequest(handler: (request: ZoteroRendererRequest) => void): () => void
+  /** Zotero's local API (read-only, 127.0.0.1): Quick Cite and the library pane */
+  zoteroSearch(query: string): Promise<ZoteroLocalResult<ZoteroLocalItem[]>>
+  zoteroCollections(): Promise<ZoteroLocalResult<ZoteroLocalCollection[]>>
+  /** one page of a collection's items (the whole library for null), from `start` */
+  zoteroCollectionItems(
+    collectionKey: string | null,
+    query: string,
+    start?: number,
+  ): Promise<ZoteroLocalResult<ZoteroLocalItemPage>>
+  zoteroCiteData(keys: string[], style: string): Promise<ZoteroLocalResult<ZoteroLocalCiteData[]>>
   respondToZotero(response: ZoteroRendererResponse): void
   openDocx(): Promise<OpenDocxResult>
   openDocxPath(path: string): Promise<OpenDocxResult>
@@ -647,7 +702,8 @@ export interface DesktopApi extends FileManagementBridge {
   getRecentFiles(): Promise<string[]>
   pickImage(): Promise<PickImageResult | null>
   pickDocx(): Promise<PickDocxResult>
-  pickLinkFile(): Promise<PickLinkFileResult>
+  /** `pictures` offers the formats a linked picture can be read from */
+  pickLinkFile(pictures?: boolean): Promise<PickLinkFileResult>
   /** Edit > Links: read the file a link names (a path or file: URL as the document states it) */
   readLinkSource(source: string, kind: 'document' | 'picture'): Promise<LinkSourceResult>
   /** Edit > Links > Open Source: false when there is no such local file */
