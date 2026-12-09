@@ -130,7 +130,11 @@ async function commentImageOf(zip: JSZip, comment: XNode): Promise<CommentImage 
   const relsFile = zip.file('word/_rels/comments.xml.rels')
   if (!relsFile) return undefined
   const relsXml = await relsFile.async('string')
-  const relRe = new RegExp(`<Relationship\\b[^>]*Id="${relId}"[^>]*/>`)
+  // relId comes from the document: escape it before it reaches RegExp (a
+  // metacharacter would throw and fail the whole open), and anchor Id=" on
+  // whitespace so TargetId="…" and friends cannot false-match
+  const relIdRe = relId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const relRe = new RegExp(`<Relationship\\b[^>]*\\sId="${relIdRe}"[^>]*/>`)
   const rel = relRe.exec(relsXml)?.[0]
   const target = rel ? /Target="([^"]+)"/.exec(rel)?.[1] : undefined
   if (!target || /TargetMode="External"/.test(rel ?? '')) return undefined
@@ -254,6 +258,17 @@ export async function parseWriteProtection(zip: JSZip): Promise<WriteProtection 
 
 /** settings.xml removePersonalInformation (namespace prefix and quote style are arbitrary). */
 export async function parseRemovePersonalInfo(zip: JSZip): Promise<boolean> {
+  return parseSettingsOnOff(zip, 'removePersonalInformation')
+}
+
+/** settings.xml removeDateAndTime: Word saves comments and tracked changes without their
+ *  dates (it writes no w:date on a comment or revision while the flag is set) */
+export async function parseRemoveDateAndTime(zip: JSZip): Promise<boolean> {
+  return parseSettingsOnOff(zip, 'removeDateAndTime')
+}
+
+/** an on/off settings.xml flag, whatever its namespace prefix and quote style */
+async function parseSettingsOnOff(zip: JSZip, localName: string): Promise<boolean> {
   const file = zip.file('word/settings.xml')
   if (!file) return false
   const xml = await file.async('string')
@@ -272,7 +287,7 @@ export async function parseRemovePersonalInfo(zip: JSZip): Promise<boolean> {
     .filter(Boolean)
     .map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   for (const prefix of prefixes) {
-    const qName = prefix ? `${prefix}:removePersonalInformation` : 'removePersonalInformation'
+    const qName = prefix ? `${prefix}:${localName}` : localName
     const escapedName = qName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const tag = new RegExp(`<${escapedName}\\b[^>]*(?:\\/\\s*>|>\\s*<\\/${escapedName}\\s*>)`).exec(
       xml,

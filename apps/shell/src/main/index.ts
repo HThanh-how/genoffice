@@ -174,6 +174,7 @@ import {
   formatHeadlessEnvelope,
   headlessExitCode,
   parseHeadlessExportArgv,
+  isHiddenExportPath,
   setHeadlessMode,
   type HeadlessArgvParse,
   showOpenDialogWithMemory,
@@ -206,10 +207,16 @@ import {
 } from './app-settings'
 import { OPEN_DOCUMENTS_FILE, clearOpenDocuments, publishOpenDocuments } from './open-documents'
 import {
+  consumeLastSessionPlan,
   LAST_SESSION_DOCUMENTS_KEY,
+  LAST_SESSION_RESTORE_IN_FLIGHT_KEY,
+  LAST_SESSION_RESTORE_FAILURES_KEY,
   RESTORE_LAST_SESSION_KEY,
-  launchPathsWithLastSession,
   restoreLastSessionEnabled,
+  scheduleRestoreRelease,
+  watchRestoreLoadSignals,
+  type LastSessionConsumption,
+  type RestoreRelease,
 } from './last-session'
 import { startControlServer, type ControlServer } from './control-server'
 import { controlHandler } from './control-handlers'
@@ -280,6 +287,7 @@ import {
   registerDocsIpc,
   exportDocsHeadless,
   setDocsExtraFileMenuItems,
+  setDocsMenuDecorator,
   setDocsMenuGate,
   setDocsShellHooks,
   createAiDocument,
@@ -347,8 +355,10 @@ import {
   readSlidesRecentFiles,
   replaceSlidesRecentFile,
   setSlidesCloseTabHook,
+  setSlidesNewDeckHook,
   setSlidesExtraFileMenuItems,
   setSlidesOpenedHook,
+  setSlidesFileMovedHook,
   setSlidesHostWindowHook,
   setSlidesLegacyPptOpenHook,
   setSlidesShellWindow,
@@ -368,8 +378,10 @@ import {
   setPdfSaveAsInFlight,
 } from '../../../pdf/src/main/pdf-main'
 import { PDF_CHANNELS } from '../../../pdf/src/shared/ipc'
-import { convertPdfFileToDocxLocalWithPrompt, PdfLoadError } from './pdf2docx-local'
+import { convertPdfFileToDocxLocalWithPrompt, ensurePdfium, PdfLoadError } from './pdf2docx-local'
 import { convertPdfFileToPptxLocalWithPrompt } from './pdf2pptx-local'
+import { renderObjectPreview, type ObjectPreviewDeps } from './object-preview'
+import { extract as pdfExtract } from '../../../../packages/pdf2docx/src'
 import { convertPdfFileToXlsxLocalWithPrompt } from './pdf2xlsx-local'
 import { closePdfPasswordDialog, promptPdfPassword } from './pdf-password-dialog'
 import {
@@ -737,11 +749,41 @@ configureSheetsRuntime({
   // creation flow, like the pdf app below.
   createDocument: createAiDocument,
 })
+const OBJECT_PREVIEW_TIMEOUT_MS = 45_000
+const objectPreviewDeps: ObjectPreviewDeps = {
+  exportPdf: (module, input, outPath) =>
+    module === 'docs'
+      ? exportDocsHeadless(input, outPath, 'pdf', OBJECT_PREVIEW_TIMEOUT_MS)
+      : module === 'sheets'
+        ? exportSheetsPdfHeadless(input, outPath, OBJECT_PREVIEW_TIMEOUT_MS)
+        : exportSlidesPdfHeadless(input, outPath, OBJECT_PREVIEW_TIMEOUT_MS),
+  firstPage: async (pdf, scale) => {
+    const pdfium = await ensurePdfium()
+    const drawn = pdfExtract.withPdfDocument(pdfium, pdf, (doc) => {
+      const page = pdfium._FPDF_LoadPage(doc, 0)
+      if (!page) return null
+      try {
+        return pdfExtract.renderPagePng(pdfium, page, scale)
+      } finally {
+        pdfium._FPDF_ClosePage(page)
+      }
+    })
+    if (!drawn) return null
+    const image = nativeImage.createFromBuffer(Buffer.from(drawn.data))
+    return { pixels: image.toBitmap(), ...image.getSize() }
+  },
+  toPng: (page, rect) =>
+    nativeImage
+      .createFromBitmap(Buffer.from(page.pixels), { width: page.width, height: page.height })
+      .crop(rect)
+      .toPNG(),
+}
 configureSlidesRuntime({
   preloadPath: join(SLIDES_OUT, 'preload', 'index.js'),
   rendererDevUrl: process.env.SLIDES_RENDERER_URL,
   rendererFilePath: join(SLIDES_OUT, 'renderer', 'index.html'),
   openGeneratedPath: (path) => openGeneratedDocument(path),
+  renderObjectPreview: (bytes, ext) => renderObjectPreview(bytes, ext, objectPreviewDeps),
 })
 configurePdfRuntime({
   preloadPath: join(PDF_OUT, 'preload', 'index.js'),
@@ -4943,19 +4985,23 @@ function createShellWindow(): void {
     if (focused && focused !== win) focused.close()
     else manager.closeActiveTab()
   })
+  setSlidesNewDeckHook(() => newSlideTab())
   // When ⌘O opens a file inside a tab, sync the tab title/path (used for de-dup by path) and record it as recent.
   // The first save / save-as fires this too, so applyPendingDir also runs here.
   setSheetsWorkbookOpenedHook((wc, path) => {
+    if (isHiddenExportPath(path)) return
     manager.setTabFileFor(wc.id, path)
     detachedSetFileFor(wc.id, path)
     recordRecentFile(path)
   })
   setSlidesOpenedHook((wc, path) => {
+    if (isHiddenExportPath(path)) return
     manager.setTabFileFor(wc.id, path)
     detachedSetFileFor(wc.id, path)
     recordRecentFile(path)
     applyPendingDir(wc.id, path)
   })
+  setSlidesFileMovedHook(afterFileMoved)
   // docs' save-as / silent first save lands on a new path → sync the tab title too
   setDocsFileSavedHook((wc, path) => {
     manager.setTabFileFor(wc.id, path)
@@ -4967,6 +5013,7 @@ function createShellWindow(): void {
   // contract as the sheets/slides opened hooks (a plain save to the original
   // path never renames the tab, so the open must — r115)
   setDocsFileOpenedHook((wcId, path) => {
+    if (isHiddenExportPath(path)) return
     manager.setTabFileFor(wcId, path)
     detachedSetFileFor(wcId, path)
     recordRecentFile(path)
@@ -5030,6 +5077,9 @@ function createShellWindow(): void {
   win.on('closed', () => {
     if (shellWindow === win) shellWindow = null
     if (tabManager === manager) {
+      // a clean close releases a still-armed restore: it must not count as a
+      // crashed attempt at the next launch
+      pendingRestoreRelease?.flush()
       // the close guard has already settled every unsaved tab, so the tabs left are the session
       if (restoreLastSessionEnabled(readAppSettings(APP_SETTINGS_PATH()))) {
         try {
@@ -5115,19 +5165,23 @@ function showAppWarning(message: string): void {
  * and route through the normal File > Open pipeline; detached editor windows
  * can host the drop target, so the shell must reveal itself after opening.
  */
-const droppedFilesDeps = () => ({
-  openDocumentPath,
+const droppedFilesDeps = (placement?: DocsDropPlacement) => ({
+  openDocumentPath: (path: string) => openDocumentPath(path, placement),
   revealShellWindow,
   showWarning: showAppWarning,
   unsupportedMessage: (exts: string[]) => tm('errUnsupportedExt', { ext: exts.join(', ') }),
 })
 
 function registerDroppedFilesIpc(): void {
-  ipcMain.on(DROP_OPEN_CHANNEL, (event, raw: unknown) => {
+  ipcMain.on(DROP_OPEN_CHANNEL, (event, raw: unknown, afterTabId: unknown) => {
     // the drop itself is the user action: grant the paths for this view so
     // editor reads of what was just dropped verify against the ledger
     sharedPathGrants().grant(event.sender.id, seenFilePaths(raw))
-    handleDroppedFiles(raw, droppedFilesDeps())
+    const placement =
+      event.sender === shellWindow?.webContents && typeof afterTabId === 'string'
+        ? { afterTabId }
+        : undefined
+    handleDroppedFiles(raw, droppedFilesDeps(placement))
   })
   // the grant-ledger feed for page-handled drops (AI attachment panels,
   // image inserts) and clipboard file pastes: the preload bridge records
@@ -5159,8 +5213,8 @@ function recordRecentFile(path: string): void {
 }
 
 /** the single router: extension decides which module owns the file; false = nothing opened */
-function openDocumentPath(filePath: string): boolean {
-  const opened = routeDocumentPath(filePath)
+function openDocumentPath(filePath: string, placement?: DocsDropPlacement): boolean {
+  const opened = routeDocumentPath(filePath, placement)
   if (opened) {
     recordStarPromptDocOpen()
     // extension only — never the file name or path
@@ -5690,6 +5744,7 @@ async function openLegacyDoc(filePath: string): Promise<void> {
  * overwrite the file we just exported.
  */
 function openGeneratedDocument(filePath: string): boolean {
+  if (isHiddenExportPath(filePath)) return true
   if (tabManager && PDF_RE.test(filePath)) {
     const existing = tabManager.findPdfTabByPath(filePath)
     if (existing) {
@@ -5701,7 +5756,12 @@ function openGeneratedDocument(filePath: string): boolean {
   return openDocumentPath(filePath)
 }
 
-function routeDocumentPath(filePath: string): boolean {
+/** Tracks the last insertion anchor for one drop of one or more Docs files. */
+interface DocsDropPlacement {
+  afterTabId: string
+}
+
+function routeDocumentPath(filePath: string, placement?: DocsDropPlacement): boolean {
   if (!existsSync(filePath)) return false
   if (PPT_RE.test(filePath)) {
     void openLegacyPpt(filePath)
@@ -5718,7 +5778,11 @@ function routeDocumentPath(filePath: string): boolean {
     recordRecentFile(filePath)
     const existing = tabManager.findDocsTabByPath(filePath)
     if (existing) tabManager.activateTab(existing)
-    else tabManager.openDocsTab(filePath)
+    else {
+      const newTabId = tabManager.openDocsTab(filePath, placement)
+      // Advance only for new tabs so existing files keep their positions.
+      if (placement) placement.afterTabId = newTabId
+    }
     return true
   }
   if (XLS_RE.test(filePath) && legacyDocSettings().convertOnOpen) {
@@ -6614,8 +6678,8 @@ function registerHomeIpc(): void {
     if (typeof path === 'string') toggleStarredFile(path)
   })
 
-  ipcMain.handle(HOME_CHANNELS.openPath, (event, path: unknown, flight: unknown): boolean => {
-    if (typeof path !== 'string' || !path || path.length > 4096) return false
+  ipcMain.handle(HOME_CHANNELS.openPath, (event, path: unknown, flight: unknown) => {
+    if (typeof path !== 'string' || !path || path.length > 4096) return 'refused'
     // Renderer-facing open channel: the path must be one the home UI can
     // legitimately show (folder tree, recents, starred, save folder), one
     // beside a document the view has open (wiki links resolve there), or
@@ -6630,7 +6694,7 @@ function registerHomeIpc(): void {
       !isBesideOpenDocument(path) &&
       !sharedPathGrants().has(event.sender.id, path)
     )
-      return false
+      return 'refused'
     // no grant here: opening is its own authority, and a grant to the calling
     // view would let any view read anything beside a folder root or a recent
     // through files:read without ever opening it
@@ -6639,7 +6703,9 @@ function registerHomeIpc(): void {
         ? tabManager.runWithFlight(OPEN_FLIGHT_MS + 50, () => openDocumentPath(path))
         : openDocumentPath(path)
     fileIndexer?.refresh()
-    return opened
+    if (opened) return undefined
+    // only a path the view may open is told apart as missing
+    return existsSync(path) ? 'refused' : 'missing'
   })
 
   ipcMain.handle(HOME_CHANNELS.browse, async (event) => {
@@ -7450,7 +7516,13 @@ function registerHomeIpc(): void {
     // turning it off forgets the stored paths instead of keeping them around
     writeAppSettings(APP_SETTINGS_PATH(), {
       [RESTORE_LAST_SESSION_KEY]: on,
-      ...(on ? {} : { [LAST_SESSION_DOCUMENTS_KEY]: undefined }),
+      ...(on
+        ? {}
+        : {
+            [LAST_SESSION_DOCUMENTS_KEY]: undefined,
+            [LAST_SESSION_RESTORE_IN_FLIGHT_KEY]: undefined,
+            [LAST_SESSION_RESTORE_FAILURES_KEY]: undefined,
+          }),
     })
   })
 
@@ -9162,6 +9234,10 @@ function installBackToHomeItems(): void {
   const inDocs =
     process.platform === 'darwin' ? { ...backToHomeItem, accelerator: undefined } : backToHomeItem
   setDocsExtraFileMenuItems([inDocs])
+  setDocsMenuDecorator(() => {
+    withUserGuide()
+    withViewMenu()
+  })
   setSheetsExtraFileMenuItems([backToHomeItem])
   setSlidesExtraFileMenuItems([backToHomeItem])
 }
@@ -9778,19 +9854,7 @@ async function startShell(): Promise<void> {
   }
 
   if (app.isPackaged && process.platform === 'darwin') installMacFolderScanService()
-  const launchSettings = readAppSettings(APP_SETTINGS_PATH())
-  const launchPaths = launchPathsWithLastSession(launchSettings, pendingLaunchPaths)
-  if (launchSettings[LAST_SESSION_DOCUMENTS_KEY] !== undefined) {
-    // consumed before opening: a document that crashes the app during restore
-    // must not be restored again at the next launch
-    try {
-      writeAppSettings(APP_SETTINGS_PATH(), { [LAST_SESSION_DOCUMENTS_KEY]: undefined })
-    } catch (err) {
-      console.warn('[shell] could not clear the session documents:', err)
-    }
-  }
-  openLaunchPaths(launchPaths)
-  // a start-up file that turned into no document must not keep the window hidden
+  openWithLastSession(pendingLaunchPaths)
   revealColdOpeningIfNoDocuments()
   pendingLaunchPaths = []
   for (const recoverAs of pendingUnsavedNewRecoveries()) void newSheetTab(recoverAs)
@@ -9829,27 +9893,81 @@ async function startShell(): Promise<void> {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length > 0) return
     createShellWindow()
-    openLaunchPaths(consumeLastSessionPaths([]))
+    openWithLastSession([])
   })
 }
 
-/** the last session's documents ahead of the launch paths, forgotten as they are read */
-function consumeLastSessionPaths(launchPaths: readonly string[]): string[] {
+/**
+ * The last session's documents ahead of the launch paths. The restore is
+ * armed while it runs and disarmed once the documents have finished loading
+ * — or once a grace period has passed, whichever comes first (genoffice#2891, review
+ * of genoffice#2905): one crashed launch no longer costs the whole list, but a
+ * document that crashes the app at launch twice in a row still drops it —
+ * the crash-loop guard. The writes straddle the open on purpose: a crash
+ * between them is what the arm records. Excluded folders never reopen
+ * (genoffice#2906).
+ */
+function openWithLastSession(launchPaths: readonly string[]): void {
   const settings = readAppSettings(APP_SETTINGS_PATH())
+  const plan = consumeLastSessionPlan(settings, launchPaths)
   const excluded = readExcludedFolders(settings)
-  const paths = launchPathsWithLastSession(settings, launchPaths).filter(
-    (p) => !isUnderExcludedFolder(p, excluded),
-  )
-  if (settings[LAST_SESSION_DOCUMENTS_KEY] !== undefined) {
-    // consumed before opening: a document that crashes the app during restore
-    // must not be restored again at the next launch
+  const paths = plan.paths.filter((p) => !isUnderExcludedFolder(p, excluded))
+  for (const write of plan.writes) {
     try {
-      writeAppSettings(APP_SETTINGS_PATH(), { [LAST_SESSION_DOCUMENTS_KEY]: undefined })
+      writeAppSettings(APP_SETTINGS_PATH(), write)
     } catch (err) {
-      console.warn('[shell] could not clear the session documents:', err)
+      console.warn('[shell] could not update the session restore state:', err)
     }
   }
-  return paths
+  if (plan.dropped)
+    console.warn(
+      '[shell] the session restore crashed twice in a row; the saved document list was dropped',
+    )
+  const knownTabs = new Set((tabManager?.list() ?? []).map((tab) => tab.id))
+  openLaunchPaths(paths)
+  disarmOnceRestoredLoaded(plan, knownTabs)
+}
+
+// the pending disarm of the launch restore; flushed on a clean close so a quit
+// inside the grace period does not count as a crashed restore attempt
+let pendingRestoreRelease: RestoreRelease | null = null
+
+/**
+ * Disarm the restore only once the restored documents have actually finished
+ * loading — or once the app has survived the grace period, whichever comes
+ * first (review of genoffice#2905). `openLaunchPaths` merely creates the tabs; the
+ * documents load asynchronously afterwards, so disarming in the same tick
+ * would let a document that crashes the app mid-load be restored again on
+ * every launch, forever. Each tab this launch created carries the
+ * per-document signal (its webContents finishing or failing the load, or its
+ * renderer going away); a document opened into an already-open tab has no
+ * fresh load, so the grace timer bounds the wait for those and for any
+ * signal that never arrives.
+ */
+function disarmOnceRestoredLoaded(
+  plan: LastSessionConsumption,
+  knownTabs: ReadonlySet<string>,
+): void {
+  const completedWrite = plan.completedWrite
+  if (!completedWrite) return
+  const created = (tabManager?.list() ?? []).map((tab) => tab.id).filter((id) => !knownTabs.has(id))
+  const release = scheduleRestoreRelease({
+    write: () => {
+      pendingRestoreRelease = null
+      try {
+        writeAppSettings(APP_SETTINGS_PATH(), completedWrite)
+      } catch (err) {
+        console.warn('[shell] could not disarm the session restore:', err)
+      }
+    },
+    expected: created.length,
+    schedule: (fn, ms) => setTimeout(fn, ms),
+    cancel: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+  })
+  pendingRestoreRelease = release
+  for (const id of created) {
+    watchRestoreLoadSignals(tabManager?.webContentsForTab(id), release)
+  }
 }
 
 app.on('window-all-closed', () => {
@@ -9881,6 +9999,7 @@ app.on('before-quit', (event) => {
     markSheetsShuttingDown()
     stopSheetsSidecar()
     stopMcpSync()
+    pendingRestoreRelease?.flush()
     return
   }
 

@@ -59,6 +59,7 @@ import {
   setContextMenuInterceptor,
   installNavigationGuard,
   isHeadlessMode,
+  isHiddenExportPath,
   printHtmlToPdf,
   safeExternalUrl,
   saveAsSuggestion,
@@ -182,6 +183,7 @@ import type {
   OpenDocxResult,
   OrganizerFileResult,
   LinkSourceClaim,
+  LinkPictureMime,
   LinkSourceResult,
   PickDocxResult,
   PickLinkFileResult,
@@ -369,6 +371,8 @@ const tMain = createI18n({
     menuEdit: '编辑',
     menuUndo: '撤销',
     menuRedo: '重做',
+    menuUndoNamed: '撤销{name}',
+    menuRedoNamed: '重做{name}',
     menuRepeat: '重复',
     menuCantRepeat: '无法重复',
     menuCut: '剪切',
@@ -663,6 +667,8 @@ const tMain = createI18n({
     menuEdit: 'Edit',
     menuUndo: 'Undo',
     menuRedo: 'Redo',
+    menuUndoNamed: 'Undo {name}',
+    menuRedoNamed: 'Redo {name}',
     menuRepeat: 'Repeat',
     menuCantRepeat: "Can't Repeat",
     menuCut: 'Cut',
@@ -958,6 +964,8 @@ const tMain = createI18n({
     menuEdit: 'Chỉnh sửa',
     menuUndo: 'Hoàn tác',
     menuRedo: 'Làm lại',
+    menuUndoNamed: 'Hoàn tác {name}',
+    menuRedoNamed: 'Làm lại {name}',
     menuRepeat: 'Lặp lại',
     menuCantRepeat: 'Không thể lặp lại',
     menuCut: 'Cắt',
@@ -1252,6 +1260,8 @@ const tMain = createI18n({
     menuEdit: 'Düzenle',
     menuUndo: 'Geri Al',
     menuRedo: 'Yinele',
+    menuUndoNamed: '{name} Geri Al',
+    menuRedoNamed: '{name} Yinele',
     menuRepeat: 'Tekrarla',
     menuCantRepeat: 'Tekrarlanamıyor',
     menuCut: 'Kes',
@@ -1548,6 +1558,8 @@ const tMain = createI18n({
     menuEdit: 'Szerkesztés',
     menuUndo: 'Visszavonás',
     menuRedo: 'Újra',
+    menuUndoNamed: 'Visszavonás: {name}',
+    menuRedoNamed: 'Újra: {name}',
     menuRepeat: 'Ismétlés',
     menuCantRepeat: 'Nem ismételhető',
     menuCut: 'Kivágás',
@@ -1842,6 +1854,8 @@ const tMain = createI18n({
     menuEdit: '編集',
     menuUndo: '元に戻す',
     menuRedo: 'やり直す',
+    menuUndoNamed: '元に戻す: {name}',
+    menuRedoNamed: 'やり直す: {name}',
     menuRepeat: '繰り返し',
     menuCantRepeat: '繰り返しできません',
     menuCut: '切り取り',
@@ -2137,6 +2151,8 @@ const tMain = createI18n({
     menuEdit: '편집',
     menuUndo: '실행 취소',
     menuRedo: '다시 실행',
+    menuUndoNamed: '{name} 실행 취소',
+    menuRedoNamed: '{name} 다시 실행',
     menuRepeat: '반복',
     menuCantRepeat: '반복할 수 없음',
     menuCut: '잘라내기',
@@ -2433,6 +2449,8 @@ const tMain = createI18n({
     menuEdit: 'Édition',
     menuUndo: 'Annuler',
     menuRedo: 'Rétablir',
+    menuUndoNamed: 'Annuler {name}',
+    menuRedoNamed: 'Rétablir {name}',
     menuRepeat: 'Répéter',
     menuCantRepeat: 'Impossible de répéter',
     menuCut: 'Couper',
@@ -2729,6 +2747,8 @@ const tMain = createI18n({
     menuEdit: 'Bearbeiten',
     menuUndo: 'Rückgängig',
     menuRedo: 'Wiederholen',
+    menuUndoNamed: 'Rückgängig: {name}',
+    menuRedoNamed: 'Wiederholen: {name}',
     menuRepeat: 'Befehl wiederholen',
     menuCantRepeat: 'Wiederholen nicht möglich',
     menuCut: 'Ausschneiden',
@@ -3025,6 +3045,8 @@ const tMain = createI18n({
     menuEdit: 'Edición',
     menuUndo: 'Deshacer',
     menuRedo: 'Rehacer',
+    menuUndoNamed: 'Deshacer {name}',
+    menuRedoNamed: 'Rehacer {name}',
     menuRepeat: 'Repetir',
     menuCantRepeat: 'No se puede repetir',
     menuCut: 'Cortar',
@@ -3319,6 +3341,8 @@ const tMain = createI18n({
     menuEdit: 'แก้ไข',
     menuUndo: 'เลิกทำ',
     menuRedo: 'ทำซ้ำ',
+    menuUndoNamed: 'เลิกทำ {name}',
+    menuRedoNamed: 'ทำซ้ำ {name}',
     menuRepeat: 'ทำซ้ำคำสั่ง',
     menuCantRepeat: 'ทำซ้ำไม่ได้',
     menuCut: 'ตัด',
@@ -3613,6 +3637,8 @@ const tMain = createI18n({
     menuEdit: 'Edit',
     menuUndo: 'Urungkan',
     menuRedo: 'Ulangi',
+    menuUndoNamed: 'Urungkan {name}',
+    menuRedoNamed: 'Ulangi {name}',
     menuRepeat: 'Ulangi Perintah',
     menuCantRepeat: 'Tidak Dapat Mengulang',
     menuCut: 'Potong',
@@ -3908,6 +3934,8 @@ const tMain = createI18n({
     menuEdit: 'Правка',
     menuUndo: 'Отменить',
     menuRedo: 'Повторить',
+    menuUndoNamed: 'Отменить: {name}',
+    menuRedoNamed: 'Повторить: {name}',
     menuRepeat: 'Повторить команду',
     menuCantRepeat: 'Нельзя повторить',
     menuCut: 'Вырезать',
@@ -4203,6 +4231,8 @@ const tMain = createI18n({
     menuEdit: 'تحرير',
     menuUndo: 'تراجع',
     menuRedo: 'إعادة',
+    menuUndoNamed: 'تراجع عن {name}',
+    menuRedoNamed: 'إعادة {name}',
     menuRepeat: 'تكرار',
     menuCantRepeat: 'يتعذر التكرار',
     menuCut: 'قص',
@@ -4498,6 +4528,8 @@ const tMain = createI18n({
     menuEdit: 'Editar',
     menuUndo: 'Desfazer',
     menuRedo: 'Refazer',
+    menuUndoNamed: 'Desfazer {name}',
+    menuRedoNamed: 'Refazer {name}',
     menuRepeat: 'Repetir',
     menuCantRepeat: 'Não é Possível Repetir',
     menuCut: 'Recortar',
@@ -4793,6 +4825,8 @@ const tMain = createI18n({
     menuEdit: 'Modifica',
     menuUndo: 'Annulla',
     menuRedo: 'Ripeti',
+    menuUndoNamed: 'Annulla {name}',
+    menuRedoNamed: 'Ripeti {name}',
     menuRepeat: 'Ripeti comando',
     menuCantRepeat: 'Impossibile ripetere',
     menuCut: 'Taglia',
@@ -5088,6 +5122,8 @@ const tMain = createI18n({
     menuEdit: 'Edycja',
     menuUndo: 'Cofnij',
     menuRedo: 'Ponów',
+    menuUndoNamed: 'Cofnij: {name}',
+    menuRedoNamed: 'Ponów: {name}',
     menuRepeat: 'Powtórz',
     menuCantRepeat: 'Nie można powtórzyć',
     menuCut: 'Wytnij',
@@ -5383,6 +5419,8 @@ const tMain = createI18n({
     menuEdit: 'Úpravy',
     menuUndo: 'Zpět',
     menuRedo: 'Znovu',
+    menuUndoNamed: 'Zpět: {name}',
+    menuRedoNamed: 'Znovu: {name}',
     menuRepeat: 'Opakovat',
     menuCantRepeat: 'Nelze opakovat',
     menuCut: 'Vyjmout',
@@ -5678,6 +5716,8 @@ const tMain = createI18n({
     menuEdit: 'Bewerken',
     menuUndo: 'Ongedaan maken',
     menuRedo: 'Opnieuw',
+    menuUndoNamed: 'Ongedaan maken: {name}',
+    menuRedoNamed: 'Opnieuw: {name}',
     menuRepeat: 'Herhalen',
     menuCantRepeat: 'Kan niet herhalen',
     menuCut: 'Knippen',
@@ -5973,6 +6013,8 @@ const tMain = createI18n({
     menuEdit: 'Edit',
     menuUndo: 'Buat Asal',
     menuRedo: 'Buat Semula',
+    menuUndoNamed: 'Buat Asal {name}',
+    menuRedoNamed: 'Buat Semula {name}',
     menuRepeat: 'Ulang',
     menuCantRepeat: 'Tidak Boleh Ulang',
     menuCut: 'Potong',
@@ -6265,6 +6307,8 @@ const tMain = createI18n({
     menuEdit: 'עריכה',
     menuUndo: 'בטל',
     menuRedo: 'בצע שוב',
+    menuUndoNamed: 'בטל {name}',
+    menuRedoNamed: 'בצע שוב {name}',
     menuRepeat: 'חזור על הפעולה',
     menuCantRepeat: 'לא ניתן לחזור על הפעולה',
     menuCut: 'גזור',
@@ -6560,6 +6604,8 @@ const tMain = createI18n({
     menuEdit: 'संपादन',
     menuUndo: 'पूर्ववत करें',
     menuRedo: 'फिर से करें',
+    menuUndoNamed: '{name} पूर्ववत करें',
+    menuRedoNamed: '{name} फिर से करें',
     menuRepeat: 'दोहराएँ',
     menuCantRepeat: 'दोहराया नहीं जा सकता',
     menuCut: 'काटें',
@@ -6850,6 +6896,8 @@ const tMain = createI18n({
     menuEdit: '編輯',
     menuUndo: '復原',
     menuRedo: '重做',
+    menuUndoNamed: '復原{name}',
+    menuRedoNamed: '重做{name}',
     menuRepeat: '重複',
     menuCantRepeat: '無法重複',
     menuCut: '剪下',
@@ -7258,6 +7306,7 @@ const RECENT_LIMIT = 100
 function pushRecent(filePath: string): void {
   // a file under an excluded folder never enters the recents list (genoffice#2844)
   if (isUnderExcludedFolder(filePath, excludedFolderPaths())) return
+  if (isHiddenExportPath(filePath)) return
   const recent = readJson<string[]>(RECENT_PATH(), [])
   // Every save lands here (autosave = every 30s): skip the write and the menu
   // rebuild when the file is already at the head of the list
@@ -7897,6 +7946,15 @@ const IMAGE_MIME: Record<string, 'image/png' | 'image/jpeg' | 'image/gif'> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
+}
+
+/** what a linked picture is read from: the renderer draws the last four again as PNG */
+const LINK_PICTURE_MIME: Record<string, LinkPictureMime> = {
+  ...IMAGE_MIME,
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
 }
 
 // ---- chat attachments: local files parsed for the agent ----
@@ -8589,7 +8647,7 @@ export function registerProjectIpc(): void {
       if (!resolvedPath && args.sessionId && sessionPathResolver) {
         resolvedPath = sessionPathResolver(event.sender.id, args.sessionId)
       }
-      if (!resolvedPath) {
+      if (!resolvedPath || isHiddenExportPath(resolvedPath)) {
         return {
           projectId: 'default',
           chatId: args.tempChatId ?? `unsaved-${Date.now()}`,
@@ -9365,7 +9423,7 @@ export function registerDocsIpc(): void {
         if ((await stat(filePath)).size > MAX_OPEN_BYTES) return { ok: false, reason: 'tooLarge' }
         const name = basename(filePath)
         if (kind === 'picture') {
-          const mime = IMAGE_MIME[filePath.split('.').pop()?.toLowerCase() ?? '']
+          const mime = LINK_PICTURE_MIME[filePath.split('.').pop()?.toLowerCase() ?? '']
           if (!mime) return { ok: false, reason: 'unsupported' }
           const base64 = (await readFile(filePath)).toString('base64')
           return { ok: true, kind, name, base64, mime }
@@ -9423,8 +9481,13 @@ export function registerDocsIpc(): void {
   )
 
   // Insert Hyperlink > Select…: only the address of the picked file goes back, nothing is read
-  ipcMain.handle('docs:pick-link-file', async (event): Promise<PickLinkFileResult> => {
-    const result = await openDialog(event, { properties: ['openFile'] })
+  ipcMain.handle('docs:pick-link-file', async (event, pictures): Promise<PickLinkFileResult> => {
+    const result = await openDialog(event, {
+      ...(pictures === true
+        ? { filters: [{ name: tm('filterImages'), extensions: Object.keys(LINK_PICTURE_MIME) }] }
+        : {}),
+      properties: ['openFile'],
+    })
     if (result.canceled || result.filePaths.length === 0) return null
     const filePath = result.filePaths[0]
     return { url: pathToFileURL(filePath).href, name: basename(filePath), path: filePath }
@@ -10628,6 +10691,17 @@ export function setDocsMenuGate(gate: () => boolean): void {
   docsMenuGate = gate
 }
 
+/**
+ * Shell-installed: what the shell adds to every tab's menu after it is built.
+ * The menu is also rebuilt from here (a label that changed, a new recent
+ * file), and those rebuilds have to end up with the same additions.
+ */
+let docsMenuDecorator: (() => void) | null = null
+
+export function setDocsMenuDecorator(decorate: () => void): void {
+  docsMenuDecorator = decorate
+}
+
 export function buildDocsMenu(): void {
   if (docsMenuGate && !docsMenuGate()) return
   const isMac = process.platform === 'darwin'
@@ -10637,6 +10711,7 @@ export function buildDocsMenu(): void {
     id: COMMAND_ITEM_ID + id,
     ...(state.disabled.includes(id) ? { enabled: false } : {}),
   })
+  const redoLabel = state.redoName ? tm('menuRedoNamed', { name: state.redoName }) : tm('menuRedo')
   const cmd = (id: CommandId, labelKey?: MainKey, payload?: string): MenuItemConstructorOptions => {
     const def: CommandDef = COMMANDS[id]
     const item: MenuItemConstructorOptions = {
@@ -10657,7 +10732,9 @@ export function buildDocsMenu(): void {
     // a role item is carried out natively by whatever text target has the focus
     if (def.role) return { ...item, role: def.role }
     if (id === 'repeat' && state.repeat)
-      item.label = tm(state.repeat === 'redo' ? 'menuRedo' : 'menuRepeat')
+      item.label = state.repeat === 'redo' ? redoLabel : tm('menuRepeat')
+    if (id === 'undo' && state.undoName) item.label = tm('menuUndoNamed', { name: state.undoName })
+    if (id === 'redo') item.label = redoLabel
     // a command listed a second time under another label leaves the chord to its own item
     const ownAccelerator = labelKey ? undefined : def.accelerator
     const builtIn =
@@ -10796,6 +10873,7 @@ export function buildDocsMenu(): void {
   ]
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  docsMenuDecorator?.()
 }
 
 // ---- headless export ----
@@ -10962,8 +11040,12 @@ ipcMain.on('docs:command-state', (event, value: unknown) => {
   // patch the live menu only for the active tab; an inactive tab's state gets
   // picked up by the buildDocsMenu run its next focus triggers
   if (event.sender.id !== activeDocsWebContents()?.id) return
-  // a built item's label cannot change, so Repeat's wording takes a rebuild
-  if (previous?.repeat !== next.repeat) {
+  // a built item's label cannot change, so the wording of Undo, Redo and Repeat takes a rebuild
+  if (
+    previous?.repeat !== next.repeat ||
+    previous?.undoName !== next.undoName ||
+    previous?.redoName !== next.redoName
+  ) {
     buildDocsMenu()
     return
   }

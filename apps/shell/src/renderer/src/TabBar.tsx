@@ -527,6 +527,7 @@ export function TabBar() {
           return (
             <div
               key={tab.id}
+              data-docs-drop-tab-id={tab.kind === 'docs' ? tab.id : undefined}
               data-tab-id={tab.id}
               className={`tab-item ${tab.kind === 'home' ? 'tab-home' : ''} ${arrivingId === tab.id ? 'tab-arriving' : ''} ${tab.active ? 'active' : ''} ${tab.dormant ? 'tab-dormant' : ''} ${dragVisual?.id === tab.id ? 'drag-source' : ''}`}
               // long file names ellipsize in the strip — hover reveals the

@@ -234,6 +234,10 @@ export const COMMANDS = {
   'toc-add-text': {},
   'footnote-next': {},
   'citations-pane': {},
+  // the Zotero tab's own controls, beside Zotero's integration commands
+  'zotero-quick-cite': {},
+  'zotero-library': {},
+  'zotero-auto-refresh': {},
   'insert-table-of-figures': {},
   'update-table-of-figures': {},
   'citation-style': {},
@@ -417,6 +421,8 @@ export const COMMANDS = {
   'table-style': {},
   'table-look': {},
   'table-preset': {},
+  'table-border-painter': {},
+  'table-pen': {},
   'ai-proofread': { menuKey: 'menuAiProofread' },
   shortcuts: { menuKey: 'menuShortcuts', accelerator: 'CmdOrCtrl+/' },
 } as const satisfies Record<string, CommandDef>
@@ -449,9 +455,14 @@ export interface CommandMenuState {
   disabled: CommandId[]
   /** what Edit > Repeat would do, which is also its label; absent when nothing */
   repeat?: RepeatMode
+  /** the step Edit > Undo and Edit > Redo would take, as the menu names it ("Typing"); absent, the bare word */
+  undoName?: string
+  redoName?: string
 }
 
 export type RepeatMode = 'redo' | 'repeat'
+
+const MENU_LABEL_MAX = 80
 
 /** keeps only real command ids from a value that crossed the IPC boundary */
 export function toCommandMenuState(value: unknown): CommandMenuState {
@@ -459,11 +470,23 @@ export function toCommandMenuState(value: unknown): CommandMenuState {
     Array.isArray(list)
       ? list.filter((id): id is CommandId => typeof id === 'string' && Object.hasOwn(COMMANDS, id))
       : []
-  const state = value as { checked?: unknown; disabled?: unknown; repeat?: unknown } | null
+  const state = value as {
+    checked?: unknown
+    disabled?: unknown
+    repeat?: unknown
+    undoName?: unknown
+    redoName?: unknown
+  } | null
   const repeat = state?.repeat
+  const label = (text: unknown): string | null =>
+    typeof text === 'string' && text.trim() ? text.trim().slice(0, MENU_LABEL_MAX) : null
+  const undoName = label(state?.undoName)
+  const redoName = label(state?.redoName)
   return {
     checked: ids(state?.checked),
     disabled: ids(state?.disabled),
     ...(repeat === 'redo' || repeat === 'repeat' ? { repeat } : {}),
+    ...(undoName ? { undoName } : {}),
+    ...(redoName ? { redoName } : {}),
   }
 }

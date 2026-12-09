@@ -132,6 +132,11 @@ const api: DesktopApi = {
   },
   zoteroAvailable: () => ipcRenderer.invoke('zotero:available'),
   zoteroCommand: (command) => ipcRenderer.invoke('zotero:command', command),
+  zoteroSearch: (query) => ipcRenderer.invoke('zotero:local-search', query),
+  zoteroCollections: () => ipcRenderer.invoke('zotero:local-collections'),
+  zoteroCollectionItems: (collectionKey, query, start) =>
+    ipcRenderer.invoke('zotero:local-collection-items', collectionKey, query, start ?? 0),
+  zoteroCiteData: (keys, style) => ipcRenderer.invoke('zotero:local-cite-data', keys, style),
   onZoteroRequest: (handler) => {
     const listener = (_event: IpcRendererEvent, request: ZoteroRendererRequest) => handler(request)
     ipcRenderer.on('zotero:request', listener)
@@ -247,7 +252,7 @@ const api: DesktopApi = {
   getRecentFiles: () => ipcRenderer.invoke('docs:recent'),
   pickImage: () => ipcRenderer.invoke('docs:pick-image'),
   pickDocx: () => ipcRenderer.invoke('docs:pick-docx'),
-  pickLinkFile: () => ipcRenderer.invoke('docs:pick-link-file'),
+  pickLinkFile: (pictures) => ipcRenderer.invoke('docs:pick-link-file', pictures === true),
   readLinkSource: (source, kind) => ipcRenderer.invoke('docs:read-link-source', source, kind),
   openLinkSource: (source) => ipcRenderer.invoke('docs:open-link-source', source),
   offerLinkSource: (token) => ipcRenderer.send('docs:link-source-offer', token),
