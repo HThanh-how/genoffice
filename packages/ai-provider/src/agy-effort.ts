@@ -3,7 +3,7 @@
  *
  * Retrieval-style jobs (web search, OCR, classification) gain nothing from long reasoning, so they
  * ask for low effort; chat keeps medium. Two guards keep this from ever surprising the user:
- *  - a model id that already carries its effort (`gemini-3.8-flash-high`, `gpt-oss-120b-medium`)
+ *  - a model id that already carries its effort (`gemini-4-hydrogen-high`, `claude-sonnet-5-5-medium`)
  *    is the user's explicit choice: `--effort` would swap it for another variant, so it is not sent;
  *  - the flag is only sent when the installed agy lists it in `--help` (see agy-capabilities.ts).
  */
@@ -28,7 +28,11 @@ export function isAgyEffort(value: unknown): value is AgyEffort {
   return typeof value === 'string' && (AGY_EFFORTS as readonly string[]).includes(value)
 }
 
-/** `gemini-3.8-flash-low`, `gpt-oss-120b-medium`: the effort is part of the model id. */
+/**
+ * `gemini-4-hydrogen-low`, `claude-opus-5-5-high`, `gpt-oss-120b-medium`: the effort is part of the
+ * model id. Ids whose last word is a variant, not an effort, have none: `gemini-pro-orchestrator`,
+ * `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator-argon` (so `--effort` applies to them).
+ */
 const BAKED_EFFORT = /-(?:low|medium|high|xhigh|max)$/i
 
 export function agyModelHasBakedEffort(model: string): boolean {

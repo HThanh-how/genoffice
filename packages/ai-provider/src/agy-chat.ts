@@ -1,18 +1,24 @@
 import type { AgyActivity } from './agy-activity'
+import { agyPreferredModel, parseAgyModelId, pickAgyModel } from './agy-models'
 
 /**
  * Pure helpers for the Antigravity (`agy`) chat model chooser: which models exist, which the user
  * lets appear in the chat box, and how their quota cost compares. Browser-safe (no Node imports).
  *
- * Costs are measured, not guessed: the same six-page OCR call (about 75k tokens) used this share
- * of the 5-hour quota on average: gemini-3.8-flash-low 0.45%, 3.7-flash-low 0.48%,
- * 3.8-flash-medium 1.0%, 3.1-pro-low 1.2%, 3.8-flash-high 1.5%, 3.1-pro-high 2.1%,
- * claude-sonnet-4-6 4.5%. Accuracy on that task was the same for all Gemini Flash levels, so extra
- * reasoning only costs time and quota.
+ * History of the cost table (models that no longer exist, kept because those rows are real
+ * measurements): the same six-page OCR call (about 75k tokens) used this share of the 5-hour quota
+ * on average: gemini-3.8-flash-low 0.45%, 3.7-flash-low 0.48%, 3.8-flash-medium 1.0%,
+ * 3.1-pro-low 1.2%, 3.8-flash-high 1.5%, 3.1-pro-high 2.1%, claude-sonnet-4-6 4.5%. Accuracy on
+ * that task was the same for all Gemini Flash levels, so extra reasoning only costs time and quota.
+ * The Gemini 4 and Claude 5.5 rows below have NOT been measured (see COSTS).
  */
 
-/** The chat model a fresh installation starts with, when the installed CLI can serve it. */
-export const AGY_CHAT_DEFAULT_MODEL = 'gemini-3.8-flash-high'
+/**
+ * The chat model a fresh installation starts with, when the installed CLI can serve it: Gemini 4
+ * Hydrogen at High effort (the user's choice, 2026-12-10). It is a preference, not a promise: the
+ * model actually used is picked from the CLI's own list (see pickAgyModel in agy-models.ts).
+ */
+export const AGY_CHAT_DEFAULT_MODEL = agyPreferredModel('chat')
 
 /**
  * The list used only when the installed CLI's model catalog cannot be read at all. It is a seed
@@ -59,17 +65,15 @@ export function normalizeChatModel(value: unknown): string | undefined {
 }
 
 /**
- * The model a first run should use, decided only from what the CLI actually reported: the High
- * default when it is there, otherwise the first Gemini model the CLI offers, otherwise nothing.
- * A failed or empty catalog is not evidence that any model exists, so it answers undefined rather
- * than inventing one.
+ * The model a first run should use, decided only from what the CLI actually reported: the chat
+ * default (Hydrogen High) when it is there, otherwise the nearest model by the order documented on
+ * pickAgyModel, otherwise nothing. A failed or empty catalog is not evidence that any model
+ * exists, so it answers undefined rather than inventing one.
  */
 export function firstRunChatModel(catalog: ChatCatalog): string | undefined {
   if (typeof catalog?.error === 'string' && catalog.error.trim()) return undefined
   if (!Array.isArray(catalog?.models)) return undefined
-  const gemini = defaultEnabledChatModels(catalog.models)
-  if (gemini.length === 0) return undefined
-  return gemini.includes(AGY_CHAT_DEFAULT_MODEL) ? AGY_CHAT_DEFAULT_MODEL : gemini[0]
+  return pickAgyModel('chat', catalog.models)?.model
 }
 
 /**
@@ -185,9 +189,18 @@ export interface AgyChatModelInfo {
   /** shared quota pool the model draws from */
   group: AgyQuotaGroup | null
   effort?: 'low' | 'medium' | 'high' | 'xhigh'
+  /**
+   * Weight class, not Google's naming: `flash` is the light class (Gemini 4 Hydrogen, the retired
+   * 3.x Flash), `pro` the heavier Gemini lines (Carbon, Neon, orchestrators, the retired 3.x Pro).
+   */
   tier: 'flash' | 'pro' | 'other'
-  /** quota use relative to gemini-3.8-flash-low (= 1) for the same work */
+  /**
+   * Quota use for the same work, in units of the lightest Gemini at Low effort (= 1). Only the rows
+   * that say so in COSTS were measured; see `costMeasured`.
+   */
   relativeCost: number
+  /** false when `relativeCost` is a conservative estimate that nobody has measured yet */
+  costMeasured: boolean
   /** one-line guidance, plain language */
   speed: 'fast' | 'balanced' | 'slow'
   /** set by resolveChatModels only: whether the person has this model switched on */
@@ -196,15 +209,43 @@ export interface AgyChatModelInfo {
   verified?: boolean
 }
 
-const COSTS: Array<[RegExp, number]> = [
-  [/^gemini-3\.\d-flash-low$/, 1],
-  [/^gemini-3\.\d-flash-medium$/, 2.2],
-  [/^gemini-3\.\d-flash-high$/, 3.4],
-  [/^gemini-3\.\d-pro-low$/, 2.6],
-  [/^gemini-3\.\d-pro-high$/, 4.7],
-  [/^claude-/, 10],
-  [/^gpt-/, 6],
+/**
+ * Quota cost per model id: [pattern, cost, measured].
+ *  - the 3.x rows and `claude-sonnet-4-6` are real measurements (see the header) of models the CLI
+ *    no longer lists; they stay for an old CLI that still does;
+ *  - the Gemini 4 and Claude 5.5 rows are NOT measured. `agy -p /usage` only reports the share of a
+ *    window that is left, it lags the call by a minute or more and the person's own use moves it
+ *    too, so a single call cannot be attributed (2026-12-10: two hydrogen "OK" calls were
+ *    indistinguishable from noise). Until someone measures them these are conservative guesses: the
+ *    Hydrogen ladder reuses the measured Flash ladder (low 1, medium 2.2, high 3.4), Carbon reuses
+ *    the measured Pro ladder, Neon and the orchestrators are set above Carbon, Claude stays at the
+ *    old Claude figure and Opus above it. The UI shows them with a leading "~".
+ */
+const COSTS: Array<[RegExp, number, boolean]> = [
+  [/^gemini-3\.\d-flash-low$/, 1, true],
+  [/^gemini-3\.\d-flash-medium$/, 2.2, true],
+  [/^gemini-3\.\d-flash-high$/, 3.4, true],
+  [/^gemini-3\.\d-pro-low$/, 2.6, true],
+  [/^gemini-3\.\d-pro-high$/, 4.7, true],
+  [/^gemini-4-hydrogen-low$/, 1, false],
+  [/^gemini-4-hydrogen-medium$/, 2.2, false],
+  [/^gemini-4-hydrogen-high$/, 3.4, false],
+  [/^gemini-4-hydrogen-xhigh$/, 5, false],
+  [/^gemini-4-carbon-low$/, 2.6, false],
+  [/^gemini-4-carbon-medium$/, 3.6, false],
+  [/^gemini-4-carbon-high$/, 4.7, false],
+  [/^gemini-4-neon-low$/, 4, false],
+  [/^gemini-4-neon-medium$/, 5.5, false],
+  [/^gemini-4-neon-high$/, 7, false],
+  [/^gemini-4-neon-xhigh$/, 9, false],
+  [/^gemini-pro-orchestrator/, 7, false],
+  [/^claude-sonnet-4-6$/, 10, true],
+  [/^claude-opus-/, 15, false],
+  [/^claude-/, 10, false],
+  [/^gpt-/, 6, false],
 ]
+/** What an id gets when no row matches. */
+const UNKNOWN_COST = 3
 
 const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/
 const EFFORT_LABEL: Record<NonNullable<AgyChatModelInfo['effort']>, string> = {
@@ -247,7 +288,13 @@ export function agyChatModelInfo(id: string): AgyChatModelInfo {
         ? 'gpt'
         : 'other'
   const effort = EFFORT_SUFFIX.exec(lower)?.[1] as AgyChatModelInfo['effort']
-  const tier = /-flash/.test(lower) ? 'flash' : /-pro/.test(lower) ? 'pro' : 'other'
+  const line = parseAgyModelId(id).line
+  const tier =
+    line === 'hydrogen' || line === 'flash'
+      ? 'flash'
+      : line === 'carbon' || line === 'neon' || line === 'orchestrator' || line === 'pro'
+        ? 'pro'
+        : 'other'
   const label =
     family === 'gpt'
       ? labelFromId(id, effort)
@@ -256,7 +303,8 @@ export function agyChatModelInfo(id: string): AgyChatModelInfo {
       : family === 'other'
         ? id
         : labelFromId(id, effort)
-  const relativeCost = COSTS.find(([pattern]) => pattern.test(lower))?.[1] ?? 3
+  const cost = COSTS.find(([pattern]) => pattern.test(lower))
+  const relativeCost = cost?.[1] ?? UNKNOWN_COST
   const group: AgyQuotaGroup | null =
     family === 'gemini'
       ? 'Gemini Models'
@@ -277,6 +325,7 @@ export function agyChatModelInfo(id: string): AgyChatModelInfo {
     ...(effort ? { effort } : {}),
     tier,
     relativeCost,
+    costMeasured: cost?.[2] ?? false,
     speed,
   }
 }

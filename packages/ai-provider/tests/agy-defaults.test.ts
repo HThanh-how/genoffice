@@ -371,7 +371,7 @@ describe('first-run chat model, scoped to the CLI that was configured', () => {
     expect(settings.providers.agy.model).toBe('')
     expect(settings.provider).toBe('local')
     // the picker still has something to offer for a provider nobody configured
-    expect(AGY_PROVIDER_META.defaultModel).toBe('gemini-3.8-flash-high')
+    expect(AGY_PROVIDER_META.defaultModel).toBe('gemini-4-hydrogen-high')
   })
 
   it('does not change search or OCR defaults', () => {
@@ -379,7 +379,7 @@ describe('first-run chat model, scoped to the CLI that was configured', () => {
     const settings = defaultAiSettings()
     // retrieval work keeps its own empty model, which resolves to the Low task default
     expect(settings.search?.providers.agy.model).toBe('')
-    expect(AGY_OCR_DEFAULT_MODEL).toBe('gemini-3.8-flash-low')
+    expect(AGY_OCR_DEFAULT_MODEL).toBe('gemini-4-hydrogen-low')
   })
 })
 
@@ -706,7 +706,7 @@ describe('CLI usability is scoped to the configured path (D1-D16)', () => {
     })
     expect(agyChatDefaultModel('/cli/a')).toBe('gemini-3.1-pro-low')
     expect(agyChatDefaultModel('/cli/b')).toBe('gemini-3.8-flash-high')
-    expect(agyChatDefaultModel('/cli/never-probed')).toBe('gemini-3.8-flash-high')
+    expect(agyChatDefaultModel('/cli/never-probed')).toBe('gemini-4-hydrogen-high')
   })
 
   it('D13/D14: probing another path never rewrites stored model or provider choices', async () => {

@@ -48,6 +48,7 @@ import { agyMachineSemaphore, type AgyMachineSemaphore } from './agy-lock'
 import { AGY_DEFAULT_MODEL } from './agy-meta'
 import { AGY_CHAT_DEFAULT_MODEL, firstRunChatModel, normalizeChatModel } from './agy-chat'
 import { agyChatDefaultRecord, recordAgyChatDefault } from './agy-default'
+import { agyPreferredModel, migrateAgyModelId, pickAgyModel } from './agy-models'
 import {
   AGY_SCHEMA_NATIVE_RETRY_NOTE,
   AGY_SCHEMA_TURN_NOTE,
@@ -965,6 +966,9 @@ export async function runAgy(
   if (totalBytes > AGY_MAX_TOTAL_BYTES) throw new Error('Attachments are too large')
   const schema = options.jsonSchema ? schemaText(options.jsonSchema) : undefined
   const cliPath = await resolveAgyCliPath(options.cliPath, deps)
+  // background features (OCR, media, search) keep whatever id the settings stored; one that the CLI
+  // retired is sent as its current equivalent instead of failing with an unknown-model error
+  const model = remapRetiredAgyModel(options.model, options.cliPath, { defaults: true })
   const limiter = options.limiter ?? requestLimiter
   const release = await limiter.acquire(options.signal)
   let releaseMachine: (() => Promise<void>) | undefined
@@ -982,7 +986,7 @@ export async function runAgy(
       ? resolveAgyEffort({
           task: options.task,
           effort: options.effort,
-          model: options.model,
+          model,
           env: deps.env.GENOFFICE_AGY_EFFORT,
         })
       : undefined
@@ -995,7 +999,7 @@ export async function runAgy(
       await deps.writeFile(jsonSchemaPath, new TextEncoder().encode(schema))
     }
     const args = buildAgyArgs({
-      model: options.model,
+      model,
       stagingDir,
       timeoutMs,
       effort,
@@ -1165,7 +1169,8 @@ export async function runAgy(
 /**
  * The model a chat turn really uses.
  *  - a model stored in the settings is the person's choice and is sent as-is, even when the CLI
- *    no longer lists it (the UI reports it as unavailable rather than silently swapping it);
+ *    no longer lists it (the UI reports it as unavailable rather than silently swapping it); the one
+ *    exception is an id of a retired generation, which becomes its current equivalent (above);
  *  - a first run with nothing stored uses the model the CLI at this path was last seen to offer,
  *    so the command never names an id that executable cannot serve;
  *  - when that CLI answered and has no usable chat model, this throws instead of inventing one.
@@ -1173,7 +1178,9 @@ export async function runAgy(
  */
 export function chatModelFor(config: AiProviderConfig): string {
   const stored = normalizeChatModel(config.model)
-  if (stored) return stored
+  // a stored id of a retired generation (gemini-3.x, claude 4.x) is sent as its current equivalent
+  // once a catalog read of this CLI has shown that equivalent exists; every other id goes as-is
+  if (stored) return remapRetiredAgyModel(stored, config.cliPath)
   const cliPath = typeof config.cliPath === 'string' ? config.cliPath.trim() : ''
   const known = agyChatDefaultRecord(cliPath)
   if (known?.model) return known.model
@@ -1910,22 +1917,103 @@ const realModelsDeps: AgyModelsDeps = {
 const modelsCache = new Map<string, { at: number; startedAt: number; models: string[] }>()
 /** one in-flight `agy models` per executable: two simultaneous probes would race to the cache */
 const modelsInflight = new Map<string, Promise<AgyModelCatalog>>()
+/**
+ * The last catalog read, however old, keyed by the CLI path as the person configured it ('' =
+ * auto-detect). Synchronous to read, so code that cannot wait for `agy models` (building the
+ * arguments of a run) can still ask what the CLI offered the last time it answered.
+ */
+const knownModels = new Map<string, string[]>()
 
 export function clearAgyModelsCache(): void {
   modelsCache.clear()
   modelsInflight.clear()
+  knownModels.clear()
+  remapLogged.clear()
+}
+
+/** What the CLI at `cliPath` last listed, or undefined when no read has succeeded. No I/O. */
+export function knownAgyModels(cliPath?: string): readonly string[] | undefined {
+  return knownModels.get(typeof cliPath === 'string' ? cliPath.trim() : '')
+}
+
+const remapLogged = new Set<string>()
+
+function logRemap(from: string, to: string): void {
+  const pair = `${from}>${to}`
+  if (remapLogged.has(pair)) return
+  remapLogged.add(pair)
+  diagHook.info('ai', 'agy.model-remapped', { from, to })
+}
+
+/**
+ * The id to send for `model`, judged against the last catalog read of this CLI (no I/O, no
+ * waiting: with no read yet the id goes as stored):
+ *  - an id the CLI lists, or one nothing is known about, goes unchanged;
+ *  - an id of a retired generation (Gemini 3.x, Claude 4.x) becomes its current equivalent when
+ *    the catalog lists one (migrateAgyModelId);
+ *  - with `defaults`, one of this app's own preferred ids (the chat, OCR and background defaults)
+ *    that this CLI does not list becomes the nearest model it does list (pickAgyModel), and when
+ *    the CLI lists nothing usable at all this throws a plain error instead of naming an id the CLI
+ *    cannot serve.
+ * Each change is logged once per pair and process.
+ */
+export function remapRetiredAgyModel(
+  model: string,
+  cliPath?: string,
+  options: { defaults?: boolean } = {},
+): string {
+  const known = knownAgyModels(cliPath)
+  if (!known || known.length === 0 || known.includes(model)) return model
+  const migrated = migrateAgyModelId(model, known)
+  if (migrated) {
+    logRemap(model, migrated)
+    return migrated
+  }
+  if (options.defaults) {
+    for (const role of ['background', 'ocr', 'chat'] as const) {
+      if (model !== agyPreferredModel(role)) continue
+      const pick = pickAgyModel(role, known)
+      if (!pick)
+        throw new Error(
+          'The Antigravity CLI lists no Gemini model GenOffice can use. Check the Antigravity connection in Settings.',
+        )
+      logRemap(model, pick.model)
+      return pick.model
+    }
+  }
+  return model
+}
+
+export interface AgyListOptions {
+  /** read again even when the cached answer is fresh */
+  force?: boolean
+  /**
+   * Answer from the last read at once, however old, and refresh in the background. The first call
+   * for an executable (nothing cached) still waits for the read. For callers that must not make a
+   * window wait the 9-14 s a cold `agy models` takes just because the 3-minute cache expired.
+   */
+  staleOk?: boolean
+  /** with `staleOk`: called with the answer of the background refresh once it lands */
+  onRefreshed?: (catalog: AgyModelCatalog) => void
 }
 
 /** `agy models`, cached for a few minutes. Never throws: failures come back as `error`. */
 export async function listAgyModels(
   cliPath?: string,
   deps: AgyModelsDeps = realModelsDeps,
-  options: { force?: boolean } = {},
+  options: AgyListOptions = {},
 ): Promise<AgyModelCatalog> {
   try {
     const resolved = await resolveAgyCliPath(cliPath, deps)
     const cached = modelsCache.get(resolved)
     if (!options.force && cached && deps.now() - cached.at < AGY_MODELS_CACHE_MS) {
+      return catalogOf(cached.models)
+    }
+    if (!options.force && options.staleOk && cached) {
+      // the refresh joins an in-flight read when there is one, so repeated calls spawn one agy
+      const refresh = listAgyModels(cliPath, deps, { force: true })
+      if (options.onRefreshed) void refresh.then(options.onRefreshed, () => undefined)
+      else void refresh.catch(() => undefined)
       return catalogOf(cached.models)
     }
     const pending = modelsInflight.get(resolved)
@@ -1945,8 +2033,10 @@ export async function listAgyModels(
         throw new Error('Antigravity CLI returned no models. Are you signed in?')
       const existing = modelsCache.get(resolved)
       // an older probe finishing later must not replace a newer catalog
-      if (!existing || existing.startedAt <= startedAt)
+      if (!existing || existing.startedAt <= startedAt) {
         modelsCache.set(resolved, { at: deps.now(), startedAt, models })
+        knownModels.set(typeof cliPath === 'string' ? cliPath.trim() : '', models)
+      }
       // every successful catalog read refreshes the first-run chat model for the configured path
       recordAgyChatDefault(cliPath, { models }, deps.now())
       return catalogOf(models)
