@@ -1,10 +1,13 @@
 import type { AgentSkill, ExecutedToolCall } from './skill'
 import { addTokenUsage } from './types'
+import { agentErrorText, type AgentErrorKey } from './error-copy'
+import { findRepeatedPassage, stripInternalNotes } from './output-guards'
 import type {
   AgentImage,
   AgentMessage,
   AgentStreamHandle,
   AgentTokenUsage,
+  LoopGuardLimits,
   AgentToolCall,
   AgentToolDef,
   AgentToolResult,
@@ -64,6 +67,14 @@ export interface AgentLoopOptions<TSnapshot = unknown> {
   events?: AgentLoopEvents<TSnapshot>
   /** hard cap on model round-trips per run (default DEFAULT_MAX_TURNS) */
   maxTurns?: number
+  /**
+   * Degenerate-run guards (forced text answer after tool loops, duplicate-call
+   * blocking, text cap, repetition cut). Overrides the transport's own
+   * loopGuards(); see LoopGuardLimits for the defaults.
+   */
+  guards?: LoopGuardLimits
+  /** UI locale for the loop's own error texts; defaults to the language installed by the app, then the page language. */
+  language?(): string
   /** history cap in messages, trimmed at user-turn boundaries (default 200) */
   maxHistory?: number
   /** Context compaction; false disables it (enabled by default with default thresholds) */
@@ -82,10 +93,6 @@ export interface AgentLoopOptions<TSnapshot = unknown> {
 const COMPACT_MAX_BYTES = 256 * 1024
 /** Per-turn cap on streamed text / reasoning (UTF-16 units); a stream that never ends must not grow memory without bound */
 const TURN_STREAM_MAX_CHARS = 2 * 1024 * 1024
-function turnBudgetError(kind: 'text' | 'reasoning'): string {
-  const mib = TURN_STREAM_MAX_CHARS / (1024 * 1024)
-  return `The model streamed more than ${mib} MiB of ${kind} in a single turn; the run was stopped. Please send the request again`
-}
 const COMPACT_KEEP_RECENT_BYTES = 96 * 1024
 /** Pre-truncation of each tool output in the summary request (the compaction request itself must not blow up on huge outputs) */
 const SUMMARIZE_TOOL_OUTPUT_MAX = 2_000
@@ -380,6 +387,21 @@ const TURN_LIMIT_NOTE =
   '[System] The tool-call turn limit for this request has been reached; no more tools may be called this turn. ' +
   'Answer directly from the information already gathered; if the task is unfinished, briefly state what is done and what remains.'
 
+/**
+ * Tail-only turn notes: sent as an extra last user message and never stored in
+ * history, so the cached prefix of the conversation (system, tools, earlier
+ * turns) is untouched and a model that echoes them leaves no trace.
+ */
+const FORCE_TEXT_NOTE =
+  'Tool gathering has stopped. Answer the latest user request now, in plain sentences in the user’s language, using the tool results only as evidence. ' +
+  'If the results are empty, failed or unrelated, say that no matching information was found and what the user can try next. Do not call tools, invent sources or claim an action succeeded without a confirming tool result.'
+const ANSWER_DIRECTLY_NOTE =
+  'Answer the latest user request directly in plain sentences in the user’s language. Do not repeat bracketed notes or instructions.'
+/** After cancel(), how long a turn that must not overlap the next request waits for the transport's final callback. */
+const CANCEL_ACK_WAIT_MS = 15_000
+/** Largest tool output echoed back inside a duplicate-call notice. */
+const DUPLICATE_ECHO_MAX = 2_000
+
 export const TOOL_ABORTED_OUTPUT =
   '(the user stopped the run while this tool was still executing; its result was discarded)'
 
@@ -512,6 +534,16 @@ export class AgentLoop<TSnapshot = unknown> {
   private turns = 0
   /** Finalizing turn after hitting the turn limit: no tools, let the model answer from what it has read */
   private finalizing = false
+  /** A guard fired: the remaining turn(s) must answer in plain text, no tools */
+  private guardFinalizing = false
+  private silentToolTurns = 0
+  private unproductiveToolTurns = 0
+  /** executions of each identical non-mutating (tool, input) since the last mutation, with its last result */
+  private callLedger = new Map<string, { count: number; output: string }>()
+  /** extra tail note for the next turn only (see ANSWER_DIRECTLY_NOTE) */
+  private tailNote: string | null = null
+  private leakRetryUsed = false
+  private lastTextCheck = 0
   private mutationSeen = false
   private inputParseFails = 0
   /** signature (text + tool calls) of the previous turn, for the identical-turn guard */
@@ -526,6 +558,7 @@ export class AgentLoop<TSnapshot = unknown> {
   private allErrorTurns = 0
   private turnStopReason: string | null = null
   private turnText = ''
+  private turnRawText = ''
   private turnReasoning = ''
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private toolCalls: AgentToolCall[] = []
@@ -633,6 +666,12 @@ export class AgentLoop<TSnapshot = unknown> {
     this.cancelled = false
     this.turns = 0
     this.finalizing = false
+    this.guardFinalizing = false
+    this.silentToolTurns = 0
+    this.unproductiveToolTurns = 0
+    this.callLedger.clear()
+    this.tailNote = null
+    this.leakRetryUsed = false
     this.mutationSeen = false
     this.inputParseFails = 0
     this.lastTurnSig = ''
@@ -847,15 +886,23 @@ export class AgentLoop<TSnapshot = unknown> {
       let text = ''
       let usage: AgentTokenUsage | null = null
       let settled = false
+      let timedOut = false
       let handle: AgentStreamHandle | null = null
+      let ackTimer: ReturnType<typeof setTimeout> | undefined
       const finish = (v: string | null) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearTimeout(ackTimer)
         resolve({ text: v, usage })
       }
       const timer = setTimeout(() => {
-        finish(null)
+        // A transport stops asynchronously and then emits onDone/onError. The main
+        // request must not start before that: a local model still tearing the
+        // summary down answers it with "busy". The ack wait is only a safety net
+        // for a transport that never reports.
+        timedOut = true
+        ackTimer = setTimeout(() => finish(null), CANCEL_ACK_WAIT_MS)
         handle?.cancel()
       }, SUMMARIZE_TIMEOUT_MS)
       try {
@@ -871,7 +918,7 @@ export class AgentLoop<TSnapshot = unknown> {
           },
           {
             onDelta: (t) => {
-              if (settled) return
+              if (settled || timedOut) return
               text += t
             },
             onToolCall: () => {
@@ -880,7 +927,7 @@ export class AgentLoop<TSnapshot = unknown> {
             onUsage: (u) => {
               usage = u
             },
-            onDone: () => finish(text.trim() || null),
+            onDone: () => finish(timedOut ? null : text.trim() || null),
             onError: () => finish(null),
           },
         )
@@ -1003,6 +1050,51 @@ export class AgentLoop<TSnapshot = unknown> {
     }
   }
 
+  private errorText(key: AgentErrorKey, params?: Record<string, string | number>): string {
+    return agentErrorText(key, this.options.language?.(), params)
+  }
+
+  private guards(): Required<LoopGuardLimits> {
+    return {
+      maxToolTurnsWithoutText: Infinity,
+      maxUnproductiveToolTurns: Infinity,
+      maxIdenticalToolCalls: Infinity,
+      forceTextOnDuplicate: false,
+      maxTextChars: Infinity,
+      repeatedPassageCopies: Infinity,
+      structuredToolFailures: false,
+      ...this.options.transport.loopGuards?.(),
+      ...this.options.guards,
+    }
+  }
+
+  /**
+   * The model's prose ran away (too long, or one passage repeated). Generation is
+   * stopped and the part already written is kept in the conversation and shown,
+   * but the run ends as an error: endless text is not a valid answer, so onDone
+   * is never reported for it.
+   */
+  private stopInvalidOutput(cut: number): void {
+    this.generation++
+    this.clearRetryTimer()
+    this.handle?.cancel()
+    this.handle = null
+    this.running = false
+    this.dropTurnLimitNote()
+    const partial = (cut >= 0 ? this.turnText.slice(0, cut) : this.turnText).trimEnd()
+    this.turnText = partial
+    this.history.push({ role: 'assistant', text: partial || COMPLETED_VIA_TOOLS_TEXT })
+    this.runUserMsg = null
+    this.mergeRunUsage()
+    const message = this.errorText('generationLimit')
+    try {
+      this.options.events?.onText?.(partial)
+      this.options.events?.onError?.(message)
+    } catch {
+      // nothing left to notify
+    }
+  }
+
   /**
    * finishTurn() runs consumer-supplied callbacks (onToolStart, onToolExecuted
    * with its snapshotBefore, onTurnEnd, onDone) and the captureSnapshot hook.
@@ -1049,6 +1141,8 @@ export class AgentLoop<TSnapshot = unknown> {
     // a tool turn is ending here: fold its usage into the run total before the new turn resets it
     this.mergeRunUsage()
     this.turnText = ''
+    this.turnRawText = ''
+    this.lastTextCheck = 0
     this.turnReasoning = ''
     this.toolCalls = []
     this.turnStopReason = null
@@ -1056,6 +1150,9 @@ export class AgentLoop<TSnapshot = unknown> {
     // Some transports emit an extra onDone after cancel — this turn may finalize only once
     let settled = false
     this.lastRequestAt = this.clock()
+    const guards = this.guards()
+    const tail = this.guardFinalizing ? FORCE_TEXT_NOTE : this.tailNote
+    this.tailNote = null
     try {
       this.handle = this.options.transport.stream(
         {
@@ -1064,16 +1161,38 @@ export class AgentLoop<TSnapshot = unknown> {
             runtimePreamble() +
             this.options.skill.systemPrompt +
             (this.options.systemSuffix?.() ?? ''),
-          messages: [...this.history],
-          tools: this.finalizing ? [] : this.options.skill.tools,
+          messages: tail ? [...this.history, { role: 'user', text: tail }] : [...this.history],
+          tools: this.finalizing || this.guardFinalizing ? [] : this.options.skill.tools,
         },
         {
           onDelta: (text) => {
             if (generation !== this.generation || settled) return
-            this.turnText += text
+            this.turnRawText += text
+            this.turnText = stripInternalNotes(this.turnRawText)
+            if (!this.turnText) return
+            // runaway prose: too long, or one passage looping (checked every few dozen characters)
+            if (this.turnText.length > guards.maxTextChars) {
+              settled = true
+              this.stopInvalidOutput(-1)
+              return
+            }
+            if (this.turnText.length - this.lastTextCheck >= 24) {
+              this.lastTextCheck = this.turnText.length
+              const cut = findRepeatedPassage(this.turnText, guards.repeatedPassageCopies)
+              if (cut >= 0) {
+                settled = true
+                this.stopInvalidOutput(cut)
+                return
+              }
+            }
             if (this.turnText.length > TURN_STREAM_MAX_CHARS) {
               settled = true
-              this.failRun(turnBudgetError('text'))
+              this.failRun(
+                this.errorText('streamTooLong', {
+                  mib: TURN_STREAM_MAX_CHARS / (1024 * 1024),
+                  kind: 'text',
+                }),
+              )
               return
             }
             try {
@@ -1091,7 +1210,12 @@ export class AgentLoop<TSnapshot = unknown> {
             this.turnReasoning += text
             if (this.turnReasoning.length > TURN_STREAM_MAX_CHARS) {
               settled = true
-              this.failRun(turnBudgetError('reasoning'))
+              this.failRun(
+                this.errorText('streamTooLong', {
+                  mib: TURN_STREAM_MAX_CHARS / (1024 * 1024),
+                  kind: 'reasoning',
+                }),
+              )
             }
           },
           onToolCall: (call) => {
@@ -1162,11 +1286,30 @@ export class AgentLoop<TSnapshot = unknown> {
     const { events, skill, captureSnapshot } = this.options
     const toolCalls = this.toolCalls
 
+    // The reply was only a bracketed note of the loop's own (a small model echoing it
+    // after a cancelled turn): never an answer. One retry with a plain-text nudge on
+    // the tail of the request; if it fails again the run ends with the localized
+    // "no answer" text below.
+    if (
+      toolCalls.length === 0 &&
+      !this.cancelled &&
+      !this.finalizing &&
+      !this.guardFinalizing &&
+      !this.leakRetryUsed &&
+      !this.turnText.trim() &&
+      this.turnRawText.trim()
+    ) {
+      this.leakRetryUsed = true
+      this.tailNote = ANSWER_DIRECTLY_NOTE
+      this.startTurn()
+      return
+    }
+
     // Claimed-action guard: before accepting a final text turn, let the skill
     // check the claims in it against the tools that actually ran this run.
     // A returned correction forces one more model turn (tools stay available,
     // so the model can perform the missing action or reword its claim).
-    if (toolCalls.length === 0 && !this.cancelled && !this.finalizing) {
+    if (toolCalls.length === 0 && !this.cancelled && !this.finalizing && !this.guardFinalizing) {
       if (!this.verifyRetryUsed) {
         const correction =
           this.turnText && skill.verifyResponse
@@ -1197,7 +1340,12 @@ export class AgentLoop<TSnapshot = unknown> {
     // final turn: no tools requested, the user stopped the run, or the
     // no-tools finalizing turn after hitting the limit
     // (a cancelled turn drops its tool calls — no results would follow)
-    if (toolCalls.length === 0 || this.cancelled || this.finalizing) {
+    if (toolCalls.length === 0 || this.cancelled || this.finalizing || this.guardFinalizing) {
+      // A guard ended the run without prose: say so instead of leaving an empty bubble.
+      if (!this.cancelled && this.guardFinalizing && !this.turnText.trim()) {
+        this.turnText = this.errorText(this.mutationSeen ? 'completed' : 'noReply')
+        events?.onText?.(this.turnText)
+      }
       // The turn-limit note has served its purpose once the finalizing turn
       // ends. Left in history it would tell every later run "no more tools may
       // be called" — a stale directive models obey (or worse, echo verbatim
@@ -1252,10 +1400,12 @@ export class AgentLoop<TSnapshot = unknown> {
     const results: AgentToolResult[] = []
     let turnMutated = false
     let redundantRead = false
+    const guards = this.guards()
     // unusable-input streak is counted per turn: a batch of empty calls in one
     // turn is one failed attempt, and any executed call in the turn resets it
     let unusableInTurn = false
     let executedInTurn = false
+    let duplicateInTurn = false
     for (const rawCall of toolCalls) {
       const tool = skill.tools.find((t) => t.name === rawCall.name)
       if (!tool) {
@@ -1313,6 +1463,28 @@ export class AgentLoop<TSnapshot = unknown> {
             output,
           }),
         )
+        continue
+      }
+      // Duplicate guard: the same read-only call again, with nothing changed since, can
+      // only return what it returned before. Answer from the ledger instead of running
+      // it (a mutation clears the ledger); a looping model gets the evidence, not a loop.
+      const inputKey = `${call.name}\0${stableInput(call.input)}`
+      const earlier = this.callLedger.get(inputKey)
+      if (earlier && earlier.count >= guards.maxIdenticalToolCalls) {
+        results.push({
+          id: call.id,
+          name: call.name,
+          output: JSON.stringify({
+            status: 'duplicate',
+            executed: false,
+            previousResult: earlier.output.slice(0, DUPLICATE_ECHO_MAX),
+            instruction:
+              'This exact call already ran and nothing has changed since. Use its result above; do not repeat the call. Answer the user in plain text.',
+          }),
+          isError: false,
+        })
+        if (guards.forceTextOnDuplicate) this.guardFinalizing = true
+        duplicateInTurn = true
         continue
       }
       executedInTurn = true
@@ -1380,12 +1552,25 @@ export class AgentLoop<TSnapshot = unknown> {
         this.readOutputs.set(inSig, outHash)
         this.readOutputSigs.add(outSig)
       }
+      // What the model sees for a failed or empty result is a structured verdict, not
+      // a bare string it may "fix" by guessing (local models invent files and success).
+      const unproductive =
+        !!execution.isError || (!execution.mutated && isEmptyToolOutput(execution.output))
       results.push({
         id: call.id,
         name: call.name,
-        output: execution.output,
+        output:
+          guards.structuredToolFailures && unproductive
+            ? structuredFailure(execution)
+            : execution.output,
         isError: execution.isError,
       })
+      if (execution.mutated) this.callLedger.clear()
+      else
+        this.callLedger.set(inputKey, {
+          count: (earlier?.count ?? 0) + 1,
+          output: results.at(-1)!.output.slice(0, DUPLICATE_ECHO_MAX),
+        })
       events?.onToolExecuted?.({
         call,
         execution,
@@ -1393,6 +1578,7 @@ export class AgentLoop<TSnapshot = unknown> {
       })
     }
     if (turnMutated) {
+      this.callLedger.clear()
       this.readOutputs.clear()
       this.readOutputSigs.clear()
       this.readInputCounts.clear()
@@ -1417,13 +1603,26 @@ export class AgentLoop<TSnapshot = unknown> {
       return
     }
 
+    // Loop guards: enough tool rounds without prose, or rounds that only failed / came
+    // back empty, and the next turn must answer in plain text (no tools) from what exists.
+    this.silentToolTurns = !this.turnText.trim() && !turnMutated ? this.silentToolTurns + 1 : 0
+    this.unproductiveToolTurns =
+      !duplicateInTurn && results.every((r) => r.isError || isEmptyToolOutput(r.output))
+        ? this.unproductiveToolTurns + 1
+        : duplicateInTurn
+          ? this.unproductiveToolTurns
+          : 0
+    if (
+      this.silentToolTurns >= Math.max(1, guards.maxToolTurnsWithoutText) ||
+      this.unproductiveToolTurns >= Math.max(1, guards.maxUnproductiveToolTurns)
+    )
+      this.guardFinalizing = true
+
     // Bad-input retries hit the cap: abort instead of burning more turns
     if (this.inputParseFails >= MAX_INPUT_PARSE_RETRIES) {
       this.running = false
       this.rollbackFailedRun()
-      events?.onError?.(
-        `Tool input was unusable (unparseable, truncated or missing required arguments) ${MAX_INPUT_PARSE_RETRIES} times in a row; retries stopped, please send the request again`,
-      )
+      events?.onError?.(this.errorText('inputUnusable', { n: MAX_INPUT_PARSE_RETRIES }))
       return
     }
 
@@ -1434,18 +1633,14 @@ export class AgentLoop<TSnapshot = unknown> {
     if (this.allErrorTurns >= MAX_ALL_ERROR_TURNS) {
       this.running = false
       this.rollbackFailedRun()
-      events?.onError?.(
-        `Every tool call failed for ${MAX_ALL_ERROR_TURNS} turns in a row; the run was stopped. Please send the request again`,
-      )
+      events?.onError?.(this.errorText('allErrors', { n: MAX_ALL_ERROR_TURNS }))
       return
     }
 
     if (this.redundantReadTurns >= MAX_REDUNDANT_READ_TURNS) {
       this.running = false
       this.rollbackFailedRun()
-      events?.onError?.(
-        `The model kept re-reading the same material or getting the same result for ${MAX_REDUNDANT_READ_TURNS} turns without making progress; the run was stopped. Please send the request again`,
-      )
+      events?.onError?.(this.errorText('redundant', { n: MAX_REDUNDANT_READ_TURNS }))
       return
     }
 
@@ -1463,9 +1658,7 @@ export class AgentLoop<TSnapshot = unknown> {
       if (++this.identicalTurns >= MAX_IDENTICAL_TURNS) {
         this.running = false
         this.rollbackFailedRun()
-        events?.onError?.(
-          'The model kept repeating the exact same turn without making progress; the run was stopped. Please send the request again',
-        )
+        events?.onError?.(this.errorText('identical'))
         return
       }
     } else {
@@ -1484,6 +1677,56 @@ export class AgentLoop<TSnapshot = unknown> {
     events?.onTurnEnd?.()
     this.startTurn()
   }
+}
+
+/** JSON of a tool input with object keys sorted, so the same arguments in another order are the same call. */
+function stableInput(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    isPlainRecord(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  )
+}
+
+const EMPTY_LIST_KEYS = ['results', 'files', 'matches', 'items', 'documents', 'hits', 'candidates']
+
+/** A tool answer that carries no information: nothing, an empty list, or "no match". */
+function isEmptyToolOutput(output: string): boolean {
+  const value = output.trim()
+  if (!value) return true
+  if (/^(?:\[\]|\{\}|null|undefined)$/i.test(value)) return true
+  if (
+    /^\(?\s*(?:no (?:match(?:es)?|results?|images?|files?|documents?|hits)|nothing found)\b/i.test(
+      value,
+    )
+  )
+    return true
+  if (value[0] !== '{') return false
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!isPlainRecord(parsed)) return false
+    if (parsed.status === 'not_found') return true
+    const lists = EMPTY_LIST_KEYS.filter((key) => Array.isArray(parsed[key]))
+    return lists.length > 0 && lists.every((key) => (parsed[key] as unknown[]).length === 0)
+  } catch {
+    return false
+  }
+}
+
+/** Model-facing verdict for a failed or empty tool result. */
+function structuredFailure(execution: ToolExecution): string {
+  const failed = !!execution.isError
+  return JSON.stringify({
+    status: failed ? 'error' : 'not_found',
+    message: execution.output.slice(0, DUPLICATE_ECHO_MAX),
+    instruction: failed
+      ? 'The tool call failed. Do not assume the action happened or that any file exists. Tell the user what went wrong, or answer from what you already have.'
+      : 'Nothing matching was found. Do not guess or invent files, names or content: tell the user that nothing was found and suggest what to try next.',
+  })
 }
 
 /**

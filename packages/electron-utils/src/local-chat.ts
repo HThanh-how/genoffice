@@ -1,6 +1,13 @@
 import { app, utilityProcess } from 'electron'
 import { join } from 'node:path'
-import { LocalLlmClient, LFM_MANIFEST, localOptions, type HostProcess } from '@genoffice/local-llm'
+import {
+  LocalLlmClient,
+  LocalLlmError,
+  LFM_MANIFEST,
+  localErrorText,
+  localOptions,
+  type HostProcess,
+} from '@genoffice/local-llm'
 import { setLocalChatTransport } from '@genoffice/ai-provider/local'
 import { setLocalChatLanguage } from '@genoffice/ai-provider/local-copy'
 import { normalizeLang, type Lang } from '@genoffice/i18n'
@@ -51,7 +58,10 @@ export function registerLocalChat(
     const key = JSON.stringify({ modelPath, options })
     if (key !== signature || !client) {
       if (client?.state === 'BUSY' || client?.state === 'STARTING')
-        throw new Error('Local model is busy; retry after the current request')
+        throw new LocalLlmError(
+          'BUSY',
+          localErrorText('BUSY', 'Local model is busy; retry after the current request'),
+        )
       await client?.shutdown()
       // Host is emitted beside each application's main entry by electron-vite.
       const hostPath = join(__dirname, 'local-llm-host.mjs').replace(

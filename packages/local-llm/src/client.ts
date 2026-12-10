@@ -7,6 +7,7 @@ import {
   type LocalChatRequest,
   type LocalOptions,
 } from './protocol'
+import { localErrorText } from './error-copy'
 
 export type ClientState = 'STOPPED' | 'STARTING' | 'READY' | 'BUSY' | 'IDLE' | 'STOPPING'
 export interface HostProcess {
@@ -22,6 +23,36 @@ interface Pending {
   event?: ((event: HostEvent) => void) | undefined
 }
 
+export interface LocalGenerationLimits {
+  /** Ceiling for a plain chat answer (default 2048): a runaway decode costs minutes of CPU. */
+  maxTokens?: number
+  /** Ceiling for requests that carry document-writing tools (default 4096). */
+  documentMaxTokens?: number
+}
+
+const DEFAULT_CHAT_MAX_TOKENS = 2048
+const DEFAULT_DOCUMENT_MAX_TOKENS = 4096
+/** Tool names that write content, so the answer legitimately needs the larger ceiling. */
+const DOCUMENT_TOOL = /create|insert|write|append|replace|rewrite|edit|generate|fill|update/i
+
+function positive(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : fallback
+}
+
+/** Per-request generation ceiling: the caller's own value, never above the configured limit. */
+export function generationCeiling(
+  request: Pick<LocalChatRequest, 'maxTokens' | 'tools'>,
+  limits: LocalGenerationLimits = {},
+): number {
+  const writes = request.tools.some((tool) => DOCUMENT_TOOL.test(tool.name))
+  const ceiling = writes
+    ? positive(limits.documentMaxTokens, DEFAULT_DOCUMENT_MAX_TOKENS)
+    : positive(limits.maxTokens, DEFAULT_CHAT_MAX_TOKENS)
+  return Math.min(positive(request.maxTokens, ceiling), ceiling)
+}
+
 /** No Electron dependency: utilityProcess and child_process adapters implement the same interface. */
 export class LocalLlmClient {
   state: ClientState = 'STOPPED'
@@ -34,12 +65,15 @@ export class LocalLlmClient {
   private idleTimer?: ReturnType<typeof setTimeout>
   private options: LocalOptions
   private claimed = false
+  private activeFinished: Promise<void> = Promise.resolve()
+  private cancelling = false
 
   constructor(
     private readonly spawn: () => HostProcess,
     private readonly modelPath: string,
     options?: Partial<LocalOptions>,
     private readonly shutdownTimeoutMs = 5000,
+    private readonly limits: LocalGenerationLimits = {},
   ) {
     this.options = localOptions(options)
   }
@@ -135,17 +169,27 @@ export class LocalLlmClient {
     event: (event: HostEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
+    // Cancellation is asynchronous in the native host. A replacement request
+    // waits for its acknowledgement (or forced host exit), never for an active
+    // non-cancelled chat. Re-check after waiting so two replacements cannot race.
+    while (this.cancelling) await this.activeFinished
     if (this.claimed)
       throw new LocalLlmError(
         'BUSY',
-        'Local model is busy. Wait for the current request to finish.',
+        localErrorText('BUSY', 'Local model is busy. Wait for the current request to finish.'),
       )
     if (signal?.aborted) throw new LocalLlmError('ABORTED', 'Local request cancelled')
     this.claimed = true
+    let release!: () => void
+    this.activeFinished = new Promise<void>((resolve) => {
+      release = resolve
+    })
     clearTimeout(this.idleTimer)
     const id = randomUUID()
     let abortTimer: ReturnType<typeof setTimeout> | undefined
     const abort = () => {
+      if (this.cancelling) return
+      this.cancelling = true
       if (this.state === 'STARTING') void this.shutdown()
       else {
         this.process?.postMessage({ id: randomUUID(), type: 'abort', requestId: id })
@@ -156,18 +200,42 @@ export class LocalLlmClient {
       }
     }
     signal?.addEventListener('abort', abort, { once: true })
+    let callbackError: unknown
     try {
       await this.start()
       if (signal?.aborted) throw new LocalLlmError('ABORTED', 'Local request cancelled')
       this.state = 'BUSY'
-      await this.request({ id, type: 'chat', request }, event)
+      await this.request(
+        {
+          id,
+          type: 'chat',
+          request: { ...request, maxTokens: generationCeiling(request, this.limits) },
+        },
+        (message) => {
+          if (callbackError || signal?.aborted) return
+          try {
+            event(message)
+          } catch (error) {
+            callbackError = error
+            abort()
+          }
+        },
+      )
+      if (callbackError) throw callbackError
     } catch (error) {
       if (signal?.aborted) throw new LocalLlmError('ABORTED', 'Local request cancelled')
+      if (callbackError) throw callbackError
+      if (error instanceof LocalLlmError) {
+        const text = localErrorText(error.code, error.message)
+        if (text !== error.message) throw new LocalLlmError(error.code, text)
+      }
       throw error
     } finally {
       clearTimeout(abortTimer)
       signal?.removeEventListener('abort', abort)
       this.claimed = false
+      this.cancelling = false
+      release()
       if (this.process && this.state !== 'STOPPING') {
         this.state = 'IDLE'
         this.idleTimer = setTimeout(() => {
@@ -180,7 +248,8 @@ export class LocalLlmClient {
 
   async unload(): Promise<void> {
     clearTimeout(this.idleTimer)
-    if (this.claimed) throw new LocalLlmError('BUSY', 'Cannot unload during a request')
+    if (this.claimed)
+      throw new LocalLlmError('BUSY', localErrorText('BUSY', 'Cannot unload during a request'))
     if (this.starting) await this.starting
     if (this.process && this.loaded) {
       await this.request({ id: randomUUID(), type: 'unload' })

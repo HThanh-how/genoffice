@@ -1,4 +1,6 @@
 import type { Lang } from '@genoffice/i18n'
+import { setAgentErrorLanguage } from '@genoffice/agent-core/error-copy'
+import { setLocalErrorLanguage } from '@genoffice/local-llm/error-copy'
 import { copy as l0 } from './i18n/local-chat/en'
 import { copy as l1 } from './i18n/local-chat/vi'
 import { copy as l2 } from './i18n/local-chat/zh'
@@ -52,6 +54,9 @@ export const localChatCopy = (lang: Lang): Record<keyof typeof l0, string> => co
 let language: () => Lang = () => 'en'
 export function setLocalChatLanguage(get: () => Lang): void {
   language = get
+  // the loop's and the native client's error texts follow the same UI language
+  setLocalErrorLanguage(get)
+  setAgentErrorLanguage(get)
 }
 export function localChatText() {
   return localChatCopy(language())
