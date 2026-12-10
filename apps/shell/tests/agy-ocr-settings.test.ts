@@ -22,7 +22,7 @@ describe('settings defaults', () => {
       autoWeeklyDailyBudgetPercent: 12,
       autoUnlimited: false,
       enabled: true,
-      model: 'gemini-3.8-flash-low',
+      model: 'gemini-4-hydrogen-low',
       maxPdfsPerDay: 0,
       maxPagesPerFile: 0,
       pagesPerCall: 5,
@@ -304,8 +304,8 @@ describe('popup line', () => {
 
 describe('OCR model stays task-specific (T27/T30)', () => {
   it('T27: OCR defaults to the low-effort model whatever the chat default is', () => {
-    expect(DEFAULT_AGY_OCR_SETTINGS.model).toBe('gemini-3.8-flash-low')
-    expect(agyOcrSettingsFrom({}).model).toBe('gemini-3.8-flash-low')
+    expect(DEFAULT_AGY_OCR_SETTINGS.model).toBe('gemini-4-hydrogen-low')
+    expect(agyOcrSettingsFrom({}).model).toBe('gemini-4-hydrogen-low')
   })
 
   it('T30: an OCR model the person picked is kept, and junk does not replace it', () => {

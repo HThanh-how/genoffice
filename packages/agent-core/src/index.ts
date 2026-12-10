@@ -9,6 +9,7 @@ export type {
   AgentToolDef,
   AgentToolResult,
   AgentTransport,
+  LoopGuardLimits,
   MindMapTreeNode,
   ToolDisplay,
   ToolExecution,
@@ -87,8 +88,12 @@ export type {
 export {
   createIpcTransport,
   localCompactionBudget,
+  LOCAL_LOOP_GUARDS,
   IPC_STREAM_SILENCE_TIMEOUT_MS,
 } from './electron-transport'
+export { agentErrorText, normalizeAgentLang, setAgentErrorLanguage } from './error-copy'
+export type { AgentErrorKey } from './error-copy'
+export { findRepeatedPassage, stripInternalNotes } from './output-guards'
 export { streamText } from './stream-text'
 export type { StreamTextOptions, StreamTextOutcome } from './stream-text'
 export type { IpcStreamChunk, IpcStreamStart, IpcTransportOptions } from './electron-transport'

@@ -157,7 +157,11 @@ describe('agy chat IPC: read-only state', () => {
     catalogCall.mockImplementation(async () => ({ models: [], error: 'agy not found' }))
     const { call } = wire(p)
     const state = await call(AGY_CHAT_CHANNELS.state)
-    expect(state.models.map((m: { id: string }) => m.id)).toEqual(['gemini-3.8-flash-high'])
+    // the stored selection first, then the seed (the Hydrogen High default)
+    expect(state.models.map((m: { id: string }) => m.id)).toEqual([
+      'gemini-3.8-flash-high',
+      'gemini-4-hydrogen-high',
+    ])
     expect(state.catalogError).toBe('agy not found')
   })
 

@@ -8,6 +8,8 @@ import {
   systemTimezoneOffset,
 } from '@genoffice/ai-provider/agy-ocr'
 import { readAgyUsage } from '@genoffice/ai-provider/agy-usage'
+import { isRetiredAgyModelId, migrateAgyModelId } from '@genoffice/ai-provider/agy-models'
+import { diagHook } from '@genoffice/ai-provider/diag-hook'
 import { readAppSettings, writeAppSettingThen } from '../app-settings'
 import {
   AGY_OCR_CHANNELS,
@@ -118,6 +120,33 @@ export function registerAgyOcr(deps: AgyOcrDeps): void {
   let job: AgyOcrJob | null = null
   let jobFor: DocumentMemoryManager | null = null
 
+  /**
+   * The stored OCR model names one the CLI retired (the old default was `gemini-3.8-flash-low`):
+   * store its Gemini 4 equivalent instead, but only when the CLI's own list contains it. A model
+   * the CLI still lists, or any other id, is never rewritten. (A run with a retired id is already
+   * mapped on the fly by runAgy; this makes the Settings dropdown show what is really used.)
+   */
+  const migrateModel = (models: readonly string[]): void => {
+    const from = settings.model
+    const to = migrateAgyModelId(from, models)
+    if (!to) return
+    try {
+      writeAppSettingThen(
+        deps.settingsPath(),
+        AGY_OCR_SETTINGS_KEY,
+        { ...settings, model: to },
+        (saved) => {
+          const previous = settings
+          settings = saved
+          ensureJob()?.settingsChanged(previous)
+        },
+      )
+      diagHook.info('ai', 'agy-ocr.model-migrated', { from, to })
+    } catch {
+      // the stored id stays and the run-time mapping keeps OCR working
+    }
+  }
+
   const ensureJob = (): AgyOcrJob | null => {
     const manager = deps.getDocumentMemory()
     if (!manager) return null
@@ -216,7 +245,8 @@ export function registerAgyOcr(deps: AgyOcrDeps): void {
     }
   })
   ipcMain.handle(AGY_OCR_CHANNELS.listModels, async (): Promise<AgyOcrModelList> => {
-    const catalog = await listAgyModels(undefined)
+    const catalog = await listAgyModels(undefined, undefined, { staleOk: true })
+    if (!catalog.error) migrateModel(catalog.models)
     return {
       models: rankAgyOcrModels(catalog.models),
       ...(catalog.error ? { error: catalog.error } : {}),
@@ -236,8 +266,16 @@ export function registerAgyOcr(deps: AgyOcrDeps): void {
 
   void app.whenReady().then(() => {
     const timer = setTimeout(() => {
-      const running = ensureJob()
-      if (running) void running.tick()
+      void (async () => {
+        // only a person who switched OCR on (consent) has `agy` started here, and only to fix a
+        // stored id that the CLI retired
+        if (settings.enabled && isRetiredAgyModelId(settings.model)) {
+          const catalog = await listAgyModels(undefined)
+          if (!catalog.error) migrateModel(catalog.models)
+        }
+        const running = ensureJob()
+        if (running) void running.tick()
+      })()
     }, FIRST_TICK_DELAY_MS)
     timer.unref?.()
   })

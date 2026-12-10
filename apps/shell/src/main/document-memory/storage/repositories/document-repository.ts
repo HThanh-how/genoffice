@@ -3,6 +3,7 @@ import { statSync } from 'node:fs'
 import { basename, resolve, sep } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { measureSqlite } from '../../sqlite-timing'
+import { beginImmediateAsync } from '../busy'
 import { activateSet, createBuildingSet } from '../../chunk-sets'
 import type { OcrSidecar } from '../../ocr-sidecar'
 import type { ChunkRepository } from './chunk-repository'
@@ -1039,8 +1040,11 @@ export class DocumentRepository {
     return (
       this.db
         .prepare(
+          // NOT INDEXED: a keyset page in id order. Left to itself the planner picks the (excluded) index, reads and sorts
+          // every live row for each page (150k rows: ~250 ms of synchronous work per page, quadratic over the whole listing).
+          // The rowid range scan reads only the page.
           `SELECT id, path, name, status, mtime_ms, size_bytes, hash, error, truncated, truncated_reason, content_evicted
-          FROM documents WHERE excluded = 0 AND id > ? AND (path = ? OR substr(path, 1, length(?)) = ?)
+          FROM documents NOT INDEXED WHERE excluded = 0 AND id > ? AND (path = ? OR substr(path, 1, length(?)) = ?)
           ORDER BY id LIMIT ?`,
         )
         .all(afterId, normalized, prefix, prefix, limit) as unknown as DocRow[]
@@ -1201,7 +1205,7 @@ export class DocumentRepository {
         if (!proceed) return false
       }
 
-      this.db.exec('BEGIN IMMEDIATE')
+      await beginImmediateAsync(this.db, { shouldContinue: options.shouldContinue })
       let reservationId: string | undefined
       let ownerToken: string | undefined
       try {
@@ -1304,12 +1308,13 @@ export class DocumentRepository {
         }
       }
 
-      const started = performance.now()
       let batchCommittedChunks = 0
       let batchCommittedBytes = 0
       const wasFirst = first
 
-      this.db.exec('BEGIN IMMEDIATE')
+      await beginImmediateAsync(this.db, { shouldContinue: options.shouldContinue })
+      // the time budget of the slice starts once the write lock is held, not while waiting for it
+      const started = performance.now()
       let reservationId: string | undefined
       let ownerToken: string | undefined
       try {
@@ -1791,9 +1796,9 @@ export class DocumentRepository {
     const budget = options.budgetMs ?? WRITE_SLICE_MS
     for (;;) {
       if (options.shouldContinue && !options.shouldContinue()) return false
-      const started = performance.now()
       let outcome: 'done' | 'more' | 'abort'
-      this.db.exec('BEGIN IMMEDIATE')
+      await beginImmediateAsync(this.db, { shouldContinue: options.shouldContinue })
+      const started = performance.now()
       try {
         outcome = measureSqlite(op, () => step(() => performance.now() - started >= budget))
         if (outcome === 'more') onMore?.()

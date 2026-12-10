@@ -8,7 +8,8 @@
     ".": "./src/index.ts",
     "./manifest": "./src/manifest.ts",
     "./host": "./src/host/entry.ts",
-    "./protocol": "./src/protocol.ts"
+    "./protocol": "./src/protocol.ts",
+    "./error-copy": "./src/error-copy.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -1,4 +1,5 @@
 import { executePostWriteAccounting } from './post-write-accounting'
+import { retryBusy } from '../storage/busy'
 import { folderPauses } from '../folder-pause'
 import { stat } from 'node:fs/promises'
 import { totalmem } from 'node:os'
@@ -623,13 +624,18 @@ export class EmbeddingCoordinator {
           }
 
           const complete = start + vectors.length >= job.chunks.length
-          this.options.store.setChunkEmbeddings(
-            job.path,
-            job.hash,
-            start,
-            vectors,
-            this.profile.embeddingId,
-            complete,
+          // the indexing worker may hold the write lock: wait for it asynchronously instead of failing the batch
+          await retryBusy(
+            () =>
+              this.options.store.setChunkEmbeddings(
+                job.path,
+                job.hash,
+                start,
+                vectors,
+                this.profile.embeddingId,
+                complete,
+              ),
+            { shouldContinue: () => !this.isJobCancelled(job) && !this.options.isStopped?.() },
           )
           committed++
           onBatchComplete?.(vectors.length)

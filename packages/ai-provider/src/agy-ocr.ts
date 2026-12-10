@@ -8,27 +8,33 @@
  * content, so several page images go into ONE call and the cost is amortised.
  */
 
+import { agyPreferredModel, parseAgyModelId } from './agy-models'
+
 // ---------------------------------------------------------------------------
 // Defaults and limits
 // ---------------------------------------------------------------------------
 
 /**
- * Default OCR model: Gemini 3.8 Flash at the `-low` effort. Measured with ONE real `agy` call
- * per model on the same synthetic Vietnamese page (title, diacritics, a 4-row table, totals and
- * a handwriting-style line; 1100x760 JPEG, strict prompt below). All three transcribed every
- * diacritic correctly; the difference is what the call costs (tokens as reported by agy, which
- * include ~30k of agent overhead for the image call):
+ * Preferred OCR model: Gemini 4 Hydrogen at the `-low` effort ('gemini-4-hydrogen-low'). It is a
+ * preference: the model really used is picked from the CLI's list (pickAgyModel, agy-models.ts),
+ * and a stored retired id is mapped to its Gemini 4 equivalent (migrateAgyModelId).
+ *
+ * Why `-low`: transcription needs no reasoning. The measurement behind that choice was made on the
+ * retired Gemini 3.x Flash (history, those ids no longer exist): ONE real `agy` call per model on
+ * the same synthetic Vietnamese page (title, diacritics, a 4-row table, totals and a handwriting-
+ * style line; 1100x760 JPEG, strict prompt below). All transcribed every diacritic correctly; the
+ * difference was cost (tokens as reported by agy, ~30k of which is agent overhead for the image call):
  *
  *   model                  input   output (thinking incl.)  thinking  total    latency
  *   gemini-3.8-flash-low   30,751    340                        0     31,091   19.5 s
  *   gemini-3.7-flash-low   30,853  1,388                    1,047     32,241   15.6 s
  *   gemini-3.6-flash-low   33,719  1,989                    1,649     35,708   28.8 s
  *
- * 3.8 spends no reasoning tokens on a pure transcription and has the smallest overhead, so it is
- * the default. One sample each: latency varies run to run, the token counts are the point. The
- * user can pick any model from the live `agy models` list in Settings.
+ * Gemini 4 Hydrogen has NOT been measured on this task yet (only a trivial "reply OK" call: 11.2 s
+ * at Low, 12.2 s at High, startup dominated). The user can pick any model from the live
+ * `agy models` list in Settings.
  */
-export const AGY_OCR_DEFAULT_MODEL = 'gemini-3.8-flash-low'
+export const AGY_OCR_DEFAULT_MODEL = agyPreferredModel('ocr')
 
 export const OCR_DEFAULT_MAX_PAGES_PER_FILE = 0
 export const OCR_MAX_PAGES_PER_CALL = 5
@@ -738,22 +744,32 @@ export function planOcrBatch(input: {
 
 export interface RankedOcrModel {
   id: string
-  /** `-low` Flash variants think least: the cheapest per call */
+  /** the light class at `-low` (Hydrogen, or the retired 3.x Flash) thinks least: the cheapest per call */
   cheapest: boolean
 }
 
 function versionOf(id: string): number {
+  const gemini4 = /^gemini-(\d+)-/.exec(id)
+  if (gemini4) return Number(gemini4[1]) * 100
   const match = /(\d+)\.(\d+)/.exec(id)
   return match ? Number(match[1]) * 100 + Number(match[2]) : 0
 }
 
-/** Cheapest first: Flash `-low` (newest first), other Flash, then everything else alphabetically. */
+/**
+ * Cheapest first: the light class at `-low` (Gemini 4 Hydrogen, or the retired 3.x Flash on an old
+ * CLI; newest first), then the light class at other efforts, then everything else alphabetically.
+ * Hydrogen counts as light because the user named it the lightest Gemini 4 line (see agy-models.ts).
+ */
 export function rankAgyOcrModels(ids: readonly string[]): RankedOcrModel[] {
+  const light = (id: string): boolean => {
+    const line = parseAgyModelId(id).line
+    return line === 'hydrogen' || line === 'flash'
+  }
   const score = (id: string): number => {
     const lower = id.toLowerCase()
-    if (/flash/.test(lower) && /-low$/.test(lower)) return 0
-    if (/flash/.test(lower) && /-medium$/.test(lower)) return 1
-    if (/flash/.test(lower)) return 2
+    if (light(lower) && /-low$/.test(lower)) return 0
+    if (light(lower) && /-medium$/.test(lower)) return 1
+    if (light(lower)) return 2
     return 3
   }
   return [...new Set(ids)]
