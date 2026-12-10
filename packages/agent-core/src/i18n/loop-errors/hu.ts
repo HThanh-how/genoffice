@@ -1,6 +1,8 @@
 import { copy as zh } from './zh'
 export const copy = {
   noReply: 'A modell nem adott választ. Kérjük, fogalmazza át a kérését, vagy próbálja újra.',
+  noResults:
+    'Az eszközök nem adtak használható eredményt: nem található egyező tartalom, vagy a keresés hibába ütközött. Próbáljon más kulcsszavakat vagy pontosabb kérést, és ellenőrizze, hogy a fájlok elérhetők-e.',
   completed: 'A kért műveletek elvégződtek, de a modell nem írt összefoglalót.',
   generationLimit:
     'A válasz túl hosszú lett, vagy ismétlődni kezdett, ezért a generálás leállt. A már megírt rész megmarad; próbálkozzon rövidebb, pontosabb kéréssel.',

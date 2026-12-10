@@ -1,6 +1,8 @@
 import { copy as zh } from './zh'
 export const copy = {
   noReply: 'The model returned no answer. Please rephrase your request or try again.',
+  noResults:
+    'I could not get a usable result from the tools: nothing matching was found, or the lookup failed. Try different keywords or a more specific request, and check that the files are available.',
   completed: 'The requested actions were completed, but the model wrote no summary.',
   generationLimit:
     'The answer became too long or started repeating itself, so generation was stopped. The part already written is kept; try a shorter, more specific request.',

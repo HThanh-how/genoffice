@@ -1,6 +1,8 @@
 import { copy as zh } from './zh'
 export const copy = {
   noReply: 'Mô hình không đưa ra câu trả lời. Vui lòng diễn đạt lại yêu cầu hoặc thử lại.',
+  noResults:
+    'Công cụ không trả về kết quả dùng được: không tìm thấy nội dung phù hợp hoặc việc tra cứu bị lỗi. Hãy thử từ khóa khác hoặc nêu yêu cầu cụ thể hơn, và kiểm tra các tệp có sẵn sàng không.',
   completed: 'Các thao tác được yêu cầu đã hoàn thành, nhưng mô hình không viết phần tóm tắt.',
   generationLimit:
     'Câu trả lời quá dài hoặc bắt đầu lặp lại nên việc tạo nội dung đã được dừng. Phần đã viết vẫn được giữ lại; hãy thử lại với yêu cầu ngắn gọn và cụ thể hơn.',

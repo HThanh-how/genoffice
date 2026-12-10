@@ -167,6 +167,18 @@ describe('forced text answer after tool loops', () => {
     },
   )
 
+  it('says nothing usable was found when the last tool rounds failed or came back empty and the forced turn is silent', async () => {
+    const h = harness(
+      [toolTurn(call('1', { q: 'a' })), toolTurn(call('2', { q: 'b' })), textTurn()],
+      () => ({ output: '[]', summary: 's' }),
+      { transportGuards: LOCAL_LOOP_GUARDS, language: () => 'vi' },
+    )
+    h.loop.run('tìm')
+    await settle()
+    expect(h.events.onDone.mock.calls[0]![0].text).toBe(agentErrorText('noResults', 'vi'))
+    expect(agentErrorText('noResults', 'vi')).not.toBe(agentErrorText('noReply', 'vi'))
+  })
+
   it('does not count rounds that changed the document', async () => {
     const h = harness(
       [

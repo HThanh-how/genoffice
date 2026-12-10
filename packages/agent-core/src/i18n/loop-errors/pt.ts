@@ -1,6 +1,8 @@
 import { copy as zh } from './zh'
 export const copy = {
   noReply: 'O modelo não retornou nenhuma resposta. Reformule sua solicitação ou tente novamente.',
+  noResults:
+    'As ferramentas não retornaram um resultado utilizável: nenhum conteúdo correspondente foi encontrado ou a consulta falhou. Tente palavras-chave diferentes ou uma solicitação mais específica e verifique se os arquivos estão disponíveis.',
   completed: 'As ações solicitadas foram concluídas, mas o modelo não escreveu nenhum resumo.',
   generationLimit:
     'A resposta ficou longa demais ou começou a se repetir, então a geração foi interrompida. A parte já escrita foi mantida; tente uma solicitação mais curta e específica.',

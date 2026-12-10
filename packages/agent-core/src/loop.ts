@@ -1353,7 +1353,14 @@ export class AgentLoop<TSnapshot = unknown> {
     if (toolCalls.length === 0 || this.cancelled || this.finalizing || this.guardFinalizing) {
       // A guard ended the run without prose: say so instead of leaving an empty bubble.
       if (!this.cancelled && this.guardFinalizing && !this.turnText.trim()) {
-        this.turnText = this.errorText(this.mutationSeen ? 'completed' : 'noReply')
+        // the last tool round failed or came back empty: say that, it is more useful than "no answer"
+        this.turnText = this.errorText(
+          this.mutationSeen
+            ? 'completed'
+            : this.unproductiveToolTurns > 0
+              ? 'noResults'
+              : 'noReply',
+        )
         events?.onText?.(this.turnText)
       }
       // The turn-limit note has served its purpose once the finalizing turn

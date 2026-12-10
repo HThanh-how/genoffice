@@ -2,6 +2,8 @@ import { copy as zh } from './zh'
 export const copy = {
   noReply:
     'Das Modell hat keine Antwort geliefert. Bitte formulieren Sie Ihre Anfrage um oder versuchen Sie es erneut.',
+  noResults:
+    'Die Werkzeuge haben kein brauchbares Ergebnis geliefert: Es wurde nichts Passendes gefunden oder die Suche ist fehlgeschlagen. Versuchen Sie andere Suchbegriffe oder eine genauere Anfrage und prüfen Sie, ob die Dateien verfügbar sind.',
   completed:
     'Die angeforderten Aktionen wurden ausgeführt, das Modell hat jedoch keine Zusammenfassung geschrieben.',
   generationLimit:

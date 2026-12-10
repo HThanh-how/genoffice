@@ -2,6 +2,8 @@ import { copy as zh } from './zh'
 export const copy = {
   noReply:
     'Model bir yanıt döndürmedi. Lütfen isteğinizi farklı şekilde ifade edin veya yeniden deneyin.',
+  noResults:
+    'Araçlar kullanılabilir bir sonuç döndürmedi: eşleşen içerik bulunamadı ya da sorgu başarısız oldu. Farklı anahtar kelimeler veya daha net bir istek deneyin ve dosyaların kullanılabilir olduğunu kontrol edin.',
   completed: 'İstenen işlemler tamamlandı, ancak model bir özet yazmadı.',
   generationLimit:
     'Yanıt çok uzadı ya da kendini tekrar etmeye başladı, bu yüzden üretim durduruldu. Şimdiye kadar yazılan kısım korundu; daha kısa ve daha net bir istekle tekrar deneyin.',

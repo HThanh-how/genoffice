@@ -1,6 +1,8 @@
 import { copy as zh } from './zh'
 export const copy = {
   noReply: 'Model tidak memberikan jawapan. Sila ungkapkan semula permintaan anda atau cuba lagi.',
+  noResults:
+    'Alat tidak memulangkan hasil yang boleh digunakan: tiada kandungan yang sepadan ditemui, atau carian gagal. Cuba kata kunci lain atau permintaan yang lebih spesifik, dan semak sama ada fail tersedia.',
   completed: 'Tindakan yang diminta telah selesai, tetapi model tidak menulis ringkasan.',
   generationLimit:
     'Jawapan menjadi terlalu panjang atau mula berulang, jadi penjanaan telah dihentikan. Bahagian yang sudah ditulis dikekalkan; cuba permintaan yang lebih ringkas dan khusus.',

@@ -2,6 +2,8 @@ import { copy as zh } from './zh'
 export const copy = {
   noReply:
     'Model neposkytl žádnou odpověď. Zkuste svůj požadavek formulovat jinak nebo to zkuste znovu.',
+  noResults:
+    'Nástroje nevrátily použitelný výsledek: nebyl nalezen žádný odpovídající obsah nebo vyhledávání selhalo. Zkuste jiná klíčová slova nebo konkrétnější požadavek a zkontrolujte, zda jsou soubory k dispozici.',
   completed: 'Požadované akce byly dokončeny, ale model nenapsal žádné shrnutí.',
   generationLimit:
     'Odpověď byla příliš dlouhá nebo se začala opakovat, proto bylo generování zastaveno. Část, která už byla napsána, se zachovala; zkuste kratší a konkrétnější požadavek.',
