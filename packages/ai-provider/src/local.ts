@@ -9,7 +9,7 @@ import type { AiProviderConfig, AiChatResponse } from './types'
 import type { StreamCallbacks } from './protocols/shared'
 import { localChatText } from './local-copy'
 import { diagHook } from './diag-hook'
-import { prepareLocalRequest } from './local-prompt'
+import { foldToolTurns, prepareLocalRequest } from './local-prompt'
 
 // LFM can finish a Home search with just `[file:0]`. The citation renderer drops that unknown
 // id, so non-empty raw output is not necessarily an answer. Keep these prefixes buffered until
@@ -52,24 +52,28 @@ export async function streamLocal(
     config.local?.toolRouting === false ? undefined : prepareLocalRequest(system, messages, tools)
   const toWire = (list: AgentToolDef[]) =>
     list.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
-  // tools that keep coming back empty: answer from what is known (the plain-answer retry's request)
-  const dry = prepared?.dry === true
-  let grantedTools = dry ? [] : (prepared?.tools ?? tools)
+  let grantedTools = prepared?.tools ?? tools
   let expanded = false
   // a fresh object per attempt: a transport may keep the one it was handed
   const build = (): LocalChatRequest => ({
-    system: (prepared?.system ?? system) + (dry ? RETRY_INSTRUCTION : ''),
+    system: prepared?.system ?? system,
     messages: prepared?.messages ?? messages,
     tools: toWire(grantedTools),
     maxTokens,
     thinking: config.local?.thinking === true,
-    ...(prepared?.home && prepared.intents.length === 0 && !expanded && !dry
+    ...(prepared?.home && prepared.intents.length === 0 && !expanded
       ? { prefix: 'default' as const }
       : {}),
   })
   const retryRequest = (): LocalChatRequest => {
     const { prefix: _prefix, ...rest } = build()
-    return { ...rest, system: (prepared?.system ?? system) + RETRY_INSTRUCTION, tools: [] }
+    return {
+      ...rest,
+      system: (prepared?.system ?? system) + RETRY_INSTRUCTION,
+      // no tools are granted: earlier tool rounds are shown as text, not as calls to imitate
+      messages: prepared ? foldToolTurns(prepared.messages) : messages,
+      tools: [],
+    }
   }
   let usage: { inputTokens: number; outputTokens: number; thoughtsTokenCount: number } | undefined
   try {
@@ -130,7 +134,7 @@ export async function streamLocal(
         )
           throw error
         // the model asked for a tool the routed set left out: grant the full set and try once more
-        if (attempt === 0 && prepared?.reduced && !expanded && !dry) {
+        if (attempt === 0 && prepared?.reduced && !expanded) {
           expanded = true
           grantedTools = prepared.expandedTools()
           diagHook.warn('ai', 'local.tools-expanded', { from: granted.length, to: tools.length })

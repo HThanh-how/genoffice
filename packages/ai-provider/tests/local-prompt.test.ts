@@ -16,7 +16,7 @@ import {
   routeTools,
   slimSystem,
   slimTurns,
-  toolsRunDry,
+  foldToolTurns,
 } from '../src/local-prompt'
 
 const RULES =
@@ -490,87 +490,81 @@ describe('whole request', () => {
   })
 })
 
-describe('runaway tool use', () => {
-  const call = (n: number): AgentMessage => ({
+describe('answer-only turns (the loop grants no tools)', () => {
+  const call = (n: number, name = 'search_knowledge_base'): AgentMessage => ({
     role: 'assistant',
     text: '',
-    toolCalls: [{ id: `c${n}`, name: 'search_knowledge_base', input: { query: `q${n}` } }],
+    toolCalls: [{ id: `c${n}`, name, input: { query: `q${n}` } }],
   })
   const result = (n: number, output: string, isError = false): AgentMessage => ({
     role: 'tool',
     results: [{ id: `c${n}`, name: 'search_knowledge_base', output, isError }],
   })
   const NOTHING = 'no match. Retry with synonyms or the other language.'
-  const EMPTY_HITS = JSON.stringify({ hits: [], pending: 0, errors: 0, modelState: 'ready' })
+  const history = (): AgentMessage[] => [
+    user('tìm file doanh thu'),
+    call(1),
+    result(1, NOTHING),
+    call(2),
+    result(2, 'Index offline', true),
+  ]
 
-  it('lets a question with useful results go on', () => {
-    expect(toolsRunDry([user('tìm'), call(1), result(1, 'Ho so/A.docx\n  path: D:\\A.docx')])).toBe(
+  it('shows earlier tool rounds as plain text, never as calls', () => {
+    const folded = foldToolTurns(history())
+    expect(folded.map((m) => m.role)).toEqual(['user', 'assistant'])
+    const text = (folded[1] as { text: string }).text
+    expect(text).toContain('search_knowledge_base {"query":"q1"} returned: no match')
+    expect(text).toContain('search_knowledge_base {"query":"q2"} failed: Index offline')
+    expect(folded.some((m) => m.role === 'tool' || (m as { toolCalls?: unknown }).toolCalls)).toBe(
       false,
     )
-    expect(toolsRunDry([user('tìm')])).toBe(false)
   })
 
-  it('stops granting tools after two empty or failed rounds in a row', () => {
-    expect(toolsRunDry([user('tìm'), call(1), result(1, NOTHING)])).toBe(false)
-    expect(
-      toolsRunDry([user('tìm'), call(1), result(1, NOTHING), call(2), result(2, NOTHING)]),
-    ).toBe(true)
-    expect(
-      toolsRunDry([user('tìm'), call(1), result(1, EMPTY_HITS), call(2), result(2, EMPTY_HITS)]),
-    ).toBe(true)
-    expect(
-      toolsRunDry([
-        user('tìm'),
-        call(1),
-        result(1, 'Index offline', true),
-        call(2),
-        result(2, 'Index offline', true),
-      ]),
-    ).toBe(true)
+  it('keeps the assistant words, cuts huge results and leaves a call without a result visible', () => {
+    const folded = foldToolTurns([
+      user('đọc', false),
+      { role: 'assistant', text: 'Để tôi xem.', toolCalls: [{ id: 'x', name: 'read', input: {} }] },
+      { role: 'tool', results: [{ id: 'y', name: 'read', output: 'z'.repeat(5000) }] },
+    ])
+    const text = (folded[1] as { text: string }).text
+    expect(text.startsWith('Để tôi xem.')).toBe(true)
+    expect(text).toContain('read {} had no result')
+    const big = foldToolTurns([user('đọc', false), call(1), result(1, 'z'.repeat(5000))])
+    expect((big[1] as { text: string }).text.length).toBeLessThan(1700)
   })
 
-  it('does not count a round that found something, or rounds of an earlier question', () => {
-    expect(
-      toolsRunDry([
-        user('tìm'),
-        call(1),
-        result(1, NOTHING),
-        call(2),
-        result(2, 'Ho so/A.docx\n  path: x'),
-        call(3),
-        result(3, NOTHING),
-      ]),
-    ).toBe(false)
-    expect(
-      toolsRunDry([
-        user('a'),
-        call(1),
-        result(1, NOTHING),
-        call(2),
-        result(2, NOTHING),
-        { role: 'assistant', text: 'Không có.' },
-        user('b', false),
-      ]),
-    ).toBe(false)
+  it('is the same array when there is nothing to fold', () => {
+    const plain: AgentMessage[] = [user('a', false), { role: 'assistant', text: 'ok' }]
+    expect(foldToolTurns(plain)).toBe(plain)
   })
 
-  it('caps the tool rounds of one question', () => {
-    const rounds: AgentMessage[] = [user('đọc')]
-    for (let n = 1; n <= 6; n++) rounds.push(call(n), result(n, `trang ${n}`))
-    expect(toolsRunDry(rounds.slice(0, 11))).toBe(false)
-    expect(toolsRunDry(rounds)).toBe(true)
+  it('shapes the Home prompt like the turns that grant tools and folds the history', () => {
+    const prepared = prepareLocalRequest(SYSTEM, history(), [])
+    expect(prepared.tools).toEqual([])
+    expect(prepared.home).toBe(false)
+    expect(prepared.system).not.toContain('## File management')
+    expect(prepared.system).toContain('Reply in Vietnamese')
+    expect(prepared.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
+    // the same static prompt text as the turn that granted the default tools
+    const granted = prepareLocalRequest(SYSTEM, history(), skill.tools)
+    expect(prepared.system).toBe(granted.system)
   })
 
-  it('is only applied to the Home toolset', () => {
-    const docs = [{ name: 'insertBlocks', description: 'x', inputSchema: {} }]
+  it('leaves a request without tool history untouched', () => {
+    const messages = [user('xin chào')]
+    const prepared = prepareLocalRequest(SYSTEM, messages, [])
+    expect(prepared.system).toBe(SYSTEM)
+    expect(prepared.messages).toBe(messages)
+  })
+
+  it('leaves the system prompt of other agents alone but still folds their tool rounds', () => {
     const messages: AgentMessage[] = [
-      user('a'),
-      call(1),
-      result(1, NOTHING),
-      call(2),
-      result(2, NOTHING),
+      { role: 'user', text: 'fix' },
+      call(1, 'insertBlocks'),
+      { role: 'tool', results: [{ id: 'c1', name: 'insertBlocks', output: 'ok' }] },
     ]
-    expect(prepareLocalRequest('Edit.', messages, docs).dry).toBe(false)
-    expect(prepareLocalRequest(SYSTEM, messages, skill.tools).dry).toBe(true)
+    const prepared = prepareLocalRequest('Edit.', messages, [])
+    expect(prepared.system).toBe('Edit.')
+    expect(prepared.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
   })
 })

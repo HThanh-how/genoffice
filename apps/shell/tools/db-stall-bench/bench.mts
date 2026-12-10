@@ -18,7 +18,16 @@
  *             delay, the WAL size, and the lock errors that reached the caller.
  */
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, copyFileSync, writeFileSync, readFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  statSync,
+  copyFileSync,
+  writeFileSync,
+  readFileSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
@@ -95,7 +104,9 @@ async function build(dir: string): Promise<void> {
   const total = Math.max(1, rows)
   let from = 1
   while (size(`${dbPath}-wal`) < target) {
-    db.exec(`UPDATE bench_ballast SET payload = randomblob(8000) WHERE id >= ${from} AND id < ${from + 5_000}`)
+    db.exec(
+      `UPDATE bench_ballast SET payload = randomblob(8000) WHERE id >= ${from} AND id < ${from + 5_000}`,
+    )
     from = from + 5_000 > total ? 1 : from + 5_000
   }
   console.log(`wal: ${mb(size(`${dbPath}-wal`))} MB, database: ${mb(size(dbPath))} MB`)
@@ -137,7 +148,9 @@ async function worker(dbPath: string): Promise<void> {
     // 1. the write bursts of maintenance (GC, FTS merge, junk purge...): one short transaction
     try {
       db.exec('BEGIN IMMEDIATE')
-      db.exec(`UPDATE bench_ballast SET payload = randomblob(8000) WHERE id >= ${from} AND id < ${from + 300}`)
+      db.exec(
+        `UPDATE bench_ballast SET payload = randomblob(8000) WHERE id >= ${from} AND id < ${from + 300}`,
+      )
       db.exec('COMMIT')
       from += 300
     } catch {
@@ -225,7 +238,13 @@ async function run(dir: string): Promise<void> {
   // optional: time the store calls the reconcile makes (BENCH_TRACE=1), to see which synchronous step holds the loop
   const traced: Record<string, { n: number; total: number; max: number }> = {}
   if (process.env.BENCH_TRACE) {
-    for (const name of ['documentsUnderPage', 'documentByPath', 'enrollDiscoveredResult', 'move', 'tombstoneSliced']) {
+    for (const name of [
+      'documentsUnderPage',
+      'documentByPath',
+      'enrollDiscoveredResult',
+      'move',
+      'tombstoneSliced',
+    ]) {
       const orig = (store as any)[name].bind(store)
       ;(store as any)[name] = (...a: unknown[]) => {
         const t = performance.now()
@@ -261,12 +280,15 @@ async function run(dir: string): Promise<void> {
   } catch {
     // the checkout predates the asynchronous retry
   }
-  const writeStep = async <T,>(fn: () => T): Promise<T> => (busyModule ? busyModule.retryBusy(fn) : fn())
+  const writeStep = async <T,>(fn: () => T): Promise<T> =>
+    busyModule ? busyModule.retryBusy(fn) : fn()
   // every pass finds `changed` modified and `newFiles` new files, so the main thread keeps writing during the run
   // (built in slices: the harness' own bookkeeping must not look like a stall of the code under test)
   const basePaths: string[] = []
   for (let i = 0; i < build.docs; i++) basePaths.push(docPath(corpus, i))
-  const listing = async (pass: number): Promise<Map<string, { mtimeMs: number; sizeBytes: number }>> => {
+  const listing = async (
+    pass: number,
+  ): Promise<Map<string, { mtimeMs: number; sizeBytes: number }>> => {
     const files = new Map<string, { mtimeMs: number; sizeBytes: number }>()
     for (let i = 0; i < build.docs; i++) {
       files.set(basePaths[i]!, {
@@ -276,7 +298,10 @@ async function run(dir: string): Promise<void> {
       if (i % 5_000 === 0) await new Promise((r) => setImmediate(r))
     }
     for (let i = 0; i < newFiles; i++)
-      files.set(join(corpus, 'new', `n${pass}_${i}.docx`), { mtimeMs: 5_000 + i, sizeBytes: 123_456 + i })
+      files.set(join(corpus, 'new', `n${pass}_${i}.docx`), {
+        mtimeMs: 5_000 + i,
+        sizeBytes: 123_456 + i,
+      })
     return files
   }
 
@@ -313,7 +338,10 @@ async function run(dir: string): Promise<void> {
       const began = performance.now()
       try {
         await writeStep(() =>
-          coord.indexDiscoveredFile(join(corpus, 'trickle', `t${i}.docx`), { mtimeMs: 9_000 + i, sizeBytes: 77_000 + i }),
+          coord.indexDiscoveredFile(join(corpus, 'trickle', `t${i}.docx`), {
+            mtimeMs: 9_000 + i,
+            sizeBytes: 77_000 + i,
+          }),
         )
         trickleMs.push(Math.round(performance.now() - began))
       } catch {
@@ -391,7 +419,8 @@ async function run(dir: string): Promise<void> {
       // no log
     }
   }
-  if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  if (process.platform === 'win32' && child.pid)
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
   else child.kill()
   await new Promise((r) => setTimeout(r, 2_000))
   try {

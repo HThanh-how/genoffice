@@ -69,7 +69,7 @@ describe('local request shaping', () => {
     expect(request.prefix).toBeUndefined()
   })
 
-  it('answers instead of searching again once the searches keep coming back empty', async () => {
+  it('shows the tool rounds as text when the loop asks for an answer without tools', async () => {
     const empty = 'no match. Retry with synonyms or the other language.'
     const round = (n: number): AgentMessage[] => [
       {
@@ -81,13 +81,16 @@ describe('local request shaping', () => {
     ]
     const transport = vi.fn<LocalChatTransport>(async (_c, _r, emit) => answer(emit))
     setLocalChatTransport(transport)
-    await streamLocal(base, system, [...messages, ...round(1), ...round(2)], homeTools, 64, cb())
+    const note: AgentMessage = { role: 'user', text: 'Tool gathering has stopped. Answer now.' }
+    await streamLocal(base, system, [...messages, ...round(1), ...round(2), note], [], 64, cb())
     const request = transport.mock.calls[0]![1]
-    expect(transport).toHaveBeenCalledTimes(1)
     expect(request.tools).toEqual([])
-    expect(request.system).toContain('say no matching file was found')
     expect(request.prefix).toBeUndefined()
-    // one empty round is not enough
+    expect(request.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(JSON.stringify(request.messages)).not.toContain('toolCalls')
+    // the reminder stays the last thing the model reads
+    expect(request.messages.at(-1)).toBe(note)
+    // routed requests are not touched by the answer-only shaping
     await streamLocal(base, system, [...messages, ...round(1)], homeTools, 64, cb())
     expect(transport.mock.calls[1]![1].tools.length).toBeGreaterThan(0)
   })

@@ -20,8 +20,6 @@ export interface LocalPrepared {
   reduced: boolean
   /** names of the tool classes the conversation touched (diagnostics and tests) */
   intents: string[]
-  /** the tools keep coming back empty: grant none and make the model answer */
-  dry: boolean
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -103,17 +101,27 @@ export function detectIntents(instruction: string): Set<Intent> {
  * turn so far, so the set only ever grows inside one conversation (a changing set rewrites the
  * system turn and throws the evaluated prefix away).
  */
-export function routeTools(
-  tools: readonly AgentToolDef[],
-  messages: readonly AgentMessage[],
-): { tools: AgentToolDef[]; intents: Intent[] } {
+function conversationIntents(messages: readonly AgentMessage[]): Set<Intent> {
   const intents = new Set<Intent>()
   for (const message of messages) {
     if (message.role !== 'user' || message.text.startsWith('[Summary of earlier')) continue
     for (const intent of detectIntents(instructionOf(message.text))) intents.add(intent)
   }
+  return intents
+}
+
+function wantedToolNames(intents: ReadonlySet<Intent>): Set<string> {
   const wanted = new Set<string>(DEFAULT_TOOLS)
   for (const intent of intents) for (const name of INTENT_TOOLS[intent]) wanted.add(name)
+  return wanted
+}
+
+export function routeTools(
+  tools: readonly AgentToolDef[],
+  messages: readonly AgentMessage[],
+): { tools: AgentToolDef[]; intents: Intent[] } {
+  const intents = conversationIntents(messages)
+  const wanted = wantedToolNames(intents)
   let picked = tools.filter((tool) => wanted.has(tool.name) || !KNOWN.has(tool.name))
   if (!picked.some((tool) => KNOWN.has(tool.name)))
     picked = tools.filter((tool) => KNOWN.has(tool.name)).slice(0, MAX_FALLBACK_TOOLS)
@@ -363,44 +371,54 @@ export function slimTurns(messages: readonly AgentMessage[]): AgentMessage[] {
 }
 
 // ---------------------------------------------------------------------------------------------
-// runaway tool use
+// answer-only turns
 // ---------------------------------------------------------------------------------------------
 
-/** After this many tool rounds in a row that found nothing, the model is asked to answer instead. */
-const UNPRODUCTIVE_ROUNDS = 2
-/** A hard stop for one question however the rounds went. */
-const MAX_TOOL_ROUNDS = 6
+// Whether tool gathering has run its course is the agent loop's call (it ends such a run with a
+// turn that grants no tools and a reminder at the end of the request, see agent-core `loop.ts`);
+// this module only shapes what that turn sends.
 
-function unproductive(result: { output: string; isError?: boolean | undefined }): boolean {
-  if (result.isError) return true
-  const text = result.output.trim()
-  return (
-    text === '' ||
-    /^no match\b/i.test(text) ||
-    /^no knowledge-base file/i.test(text) ||
-    /"hits"\s*:\s*\[\s*\]/.test(text)
-  )
-}
+const FOLDED_ARGS_CHARS = 200
+const FOLDED_RESULT_CHARS = 1500
 
 /**
- * True when the model keeps calling tools that return nothing (or fail) for the current question.
- * A 2B model then repeats the same search with new words instead of saying nothing was found, so
- * the next request grants no tools and the answer comes from what is already known.
+ * A turn that grants no tools must not show the model tool-call turns: a 2B model copies what it
+ * sees and writes `<tool_call>` as text instead of answering. Earlier rounds are therefore handed
+ * over as plain text evidence (what was looked up, what came back); nothing else changes.
  */
-export function toolsRunDry(messages: readonly AgentMessage[]): boolean {
-  let lastUser = -1
-  messages.forEach((message, index) => {
-    if (message.role === 'user') lastUser = index
-  })
-  const rounds = messages.slice(lastUser + 1).filter((message) => message.role === 'tool')
-  if (rounds.length >= MAX_TOOL_ROUNDS) return true
-  let dry = 0
-  for (let i = rounds.length - 1; i >= 0; i--) {
-    const round = rounds[i]
-    if (round?.role !== 'tool' || !round.results.every(unproductive)) break
-    dry++
+export function foldToolTurns(messages: readonly AgentMessage[]): AgentMessage[] {
+  const results = new Map<string, { output: string; isError?: boolean | undefined }>()
+  for (const message of messages)
+    if (message.role === 'tool')
+      for (const result of message.results) results.set(result.id, result)
+  let changed = false
+  const out: AgentMessage[] = []
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      changed = true
+      continue
+    }
+    if (message.role !== 'assistant' || !message.toolCalls?.length) {
+      out.push(message)
+      continue
+    }
+    changed = true
+    const lines = message.toolCalls.map((call) => {
+      const result = results.get(call.id)
+      const output = result?.output.trim()
+        ? cut(result.output.trim(), FOLDED_RESULT_CHARS)
+        : '(empty)'
+      const args = cut(JSON.stringify(call.input ?? {}), FOLDED_ARGS_CHARS)
+      return `Lookup ${call.name} ${args} ${result ? (result.isError ? 'failed' : 'returned') : 'had no result'}: ${output}`
+    })
+    const text = [message.text.trim(), ...lines].filter(Boolean).join('\n')
+    const previous = out[out.length - 1]
+    // consecutive rounds of one run read as one assistant turn
+    if (previous?.role === 'assistant')
+      out[out.length - 1] = { ...previous, text: `${previous.text}\n${text}` }
+    else out.push({ role: 'assistant', text })
   }
-  return dry >= UNPRODUCTIVE_ROUNDS
+  return changed ? out : (messages as AgentMessage[])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -412,19 +430,33 @@ export function prepareLocalRequest(
   messages: AgentMessage[],
   tools: AgentToolDef[],
 ): LocalPrepared & { expandedTools(): AgentToolDef[] } {
-  // finalizing / summarizing turns grant nothing, and the Docs / Sheets / Slides agents carry their
-  // own tools: only the Home chat toolset is shaped, everything else goes through as built
-  if (!tools.some((tool) => KNOWN.has(tool.name)))
+  const passThrough = (): LocalPrepared & { expandedTools(): AgentToolDef[] } => ({
+    system,
+    messages,
+    tools,
+    home: false,
+    reduced: false,
+    intents: [],
+    expandedTools: () => tools,
+  })
+  if (tools.length === 0) {
+    // an answer-only turn (the loop's forced final answer or its summary): tool-call turns in the
+    // history become plain text; the Home prompt keeps the short form the other turns use
+    if (!messages.some((m) => m.role === 'tool' || (m.role === 'assistant' && m.toolCalls?.length)))
+      return passThrough()
+    const home = messages.some(
+      (m) => m.role === 'assistant' && m.toolCalls?.some((call) => KNOWN.has(call.name)),
+    )
+    const names = wantedToolNames(conversationIntents(messages))
     return {
-      system,
-      messages,
-      tools,
-      home: false,
-      reduced: false,
-      intents: [],
-      dry: false,
-      expandedTools: () => tools,
+      ...passThrough(),
+      system: home ? slimSystem(system, names) : system,
+      messages: foldToolTurns(home ? slimTurns(messages) : messages),
     }
+  }
+  // the Docs / Sheets / Slides agents carry their own tools: only the Home chat toolset is shaped,
+  // everything else goes through as built
+  if (!tools.some((tool) => KNOWN.has(tool.name))) return passThrough()
   const routed = routeTools(tools, messages)
   const names = new Set(routed.tools.map((tool) => tool.name))
   return {
@@ -434,7 +466,6 @@ export function prepareLocalRequest(
     home: true,
     reduced: routed.tools.length < tools.length,
     intents: routed.intents,
-    dry: toolsRunDry(messages),
     expandedTools: () => tools.map(compactTool),
   }
 }
