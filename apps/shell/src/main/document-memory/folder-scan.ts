@@ -18,6 +18,7 @@ import {
 import { isGeneratedArtifactPath } from './artifact-policy'
 import { isPathIgnored, setIgnoreStoragePath } from './ignore-policy'
 import type { FileEnrollmentResult } from './storage/repositories/document-repository'
+import { isBusyError, retryBusy } from './storage/busy'
 export { IGNORED_DIRECTORIES, SUPPORTED_EXTENSIONS, shouldSkipDirectory } from './scan-policy'
 export { isGeneratedArtifactPath } from './artifact-policy'
 export { isPathIgnored } from './ignore-policy'
@@ -423,6 +424,8 @@ export class FolderScanManager {
       }
       return { ok: true, files: files.size }
     } catch (error) {
+      // A held database lock is not a failure of the folder: the watcher keeps running and asks again later.
+      if (isBusyError(error)) return { ok: false, reason: 'busy' }
       return { ok: false, reason: error instanceof Error ? error.message : 'failed' }
     } finally {
       this.reconciling = false
@@ -535,6 +538,8 @@ export class FolderScanManager {
       this.save()
       return { ok: true, files: files.size }
     } catch (error) {
+      // A held database lock is not a failure of the folder: the watcher keeps running and asks again later.
+      if (isBusyError(error)) return { ok: false, reason: 'busy' }
       return { ok: false, reason: error instanceof Error ? error.message : 'failed' }
     } finally {
       this.reconciling = false
@@ -975,7 +980,10 @@ export class FolderScanManager {
                 if (this.memory.isWriteReady && !this.memory.isWriteReady()) {
                   await this.memory.waitForWriteReady?.(5_000)
                 }
-                const res = this.memory.enrollDiscoveredFile(path, meta)
+                // the write lock may be held by the indexing worker: wait for it asynchronously, not inside SQLite
+                const res = await retryBusy(() => this.memory.enrollDiscoveredFile!(path, meta), {
+                  shouldContinue: () => !this.closed && !this.stopRequested,
+                })
                 if (res.outcome === 'created' || res.outcome === 'updated') {
                   job.enrolled++
                 } else if (res.outcome === 'unchanged') {
@@ -1015,7 +1023,9 @@ export class FolderScanManager {
                   scanStoppedEarly = true
                   return false
                 }
-                enrolled = this.memory.indexDiscoveredFile(path, meta)
+                enrolled = await retryBusy(() => this.memory.indexDiscoveredFile(path, meta), {
+                  shouldContinue: () => !this.closed && !this.stopRequested,
+                })
                 if (enrolled) {
                   job.enrolled++
                 } else {

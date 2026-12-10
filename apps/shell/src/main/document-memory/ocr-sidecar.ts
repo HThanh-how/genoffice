@@ -478,6 +478,16 @@ export class OcrSidecar {
     return Date.now() / 1000 >= row.updated_at + delay
   }
 
+  /** Paths with an OCR source fault on record: `sourceSeen` has a verdict to undo for these and for no other path. */
+  sourceFaultPaths(): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT path FROM ocr_local_failures WHERE code IN ('missing', 'offline', 'source-busy', 'source-permission')",
+      )
+      .all() as Array<{ path: string }>
+    return new Set(rows.map((r) => r.path))
+  }
+
   /** A scan/watcher already stat'ed this file. Seeing it again invalidates a missing verdict. */
   sourceSeen(path: string, meta: { mtimeMs: number; sizeBytes: number }): boolean {
     const failure = this.localFailure(path)

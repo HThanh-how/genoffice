@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { runIncrementalVacuum, type VacuumResult } from '../storage-gc'
+import { checkpointTwoPhase } from '../storage/wal'
 
 /** Upper bound of pages reclaimed per call (64 MiB at 4 KiB pages) so a huge freelist cannot freeze the thread. */
 export const RETENTION_COMPACTION_MAX_PAGES = 16_384
@@ -45,8 +46,9 @@ export function compactAfterRetentionBatch(
   }
   let walTruncated: boolean
   try {
-    const row = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy?: number } | undefined
-    walTruncated = !row || Number(row.busy ?? 0) === 0
+    // PASSIVE copy first (no writer lock), TRUNCATE only for a small tail: a bare TRUNCATE holds the write lock for as long as it
+    // copies the whole log, and every main-thread write meanwhile ran into its busy timeout.
+    walTruncated = checkpointTwoPhase(db).walEmptied
   } catch {
     walTruncated = false
   }
