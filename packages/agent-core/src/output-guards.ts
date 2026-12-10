@@ -35,8 +35,12 @@ export function findRepeatedPassage(text: string, copies = 3): number {
  * Notes the loop (or a provider) injects into the conversation, with how each ends.
  * A small model sometimes answers with exactly such a note; it is never an answer.
  */
-const INTERNAL_NOTES: ReadonlyArray<{ prefix: string; end: 'bracket' | 'paragraph' | 'self' }> = [
-  { prefix: '[Current state.', end: 'bracket' },
+const INTERNAL_NOTES: ReadonlyArray<{
+  prefix: string
+  end: 'bracket' | 'paragraph' | 'self' | 'rest'
+}> = [
+  // the model also paraphrases the note ("[Current state: …]"), so match the stem only
+  { prefix: '[Current state', end: 'bracket' },
   { prefix: '[Summary of earlier conversation', end: 'bracket' },
   { prefix: '[Document context attached to this earlier request omitted;', end: 'bracket' },
   { prefix: '[ERROR: Agent failed', end: 'bracket' },
@@ -44,6 +48,8 @@ const INTERNAL_NOTES: ReadonlyArray<{ prefix: string; end: 'bracket' | 'paragrap
   // tail notes the loop appends to a request (FORCE_TEXT_NOTE / ANSWER_DIRECTLY_NOTE in loop.ts)
   { prefix: 'Tool gathering has stopped.', end: 'paragraph' },
   { prefix: 'Answer the latest user request', end: 'paragraph' },
+  // a tool call written out as prose: the grammar did not catch it, nothing will run it, and it is no answer
+  { prefix: '<tool_call>', end: 'rest' },
   // COMPLETED_VIA_TOOLS_TEXT, the placeholder stored for an assistant turn without prose
   { prefix: '(completed tool actions; no text reply)', end: 'self' },
 ]
@@ -60,6 +66,7 @@ export function stripInternalNotes(text: string, final = false): string {
     if (!note)
       return !final && INTERNAL_NOTES.some(({ prefix }) => prefix.startsWith(value)) ? '' : value
     let end: number
+    if (note.end === 'rest') return ''
     if (note.end === 'self') end = note.prefix.length
     else if (note.end === 'bracket') end = value.indexOf(']') + 1 || -1
     else end = value.search(/\n\s*\n|$/)

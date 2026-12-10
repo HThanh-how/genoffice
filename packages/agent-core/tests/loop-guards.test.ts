@@ -553,6 +553,24 @@ describe('internal notes are never an answer', () => {
     },
   )
 
+  it('a forced text turn that writes a tool call as prose ends with the localized no-answer sentence', async () => {
+    const h = harness(
+      [
+        toolTurn(call('1', { q: 'a' })),
+        toolTurn(call('2', { q: 'b' })),
+        textTurn('<tool_call>\n<function=search>\n{"q":"c"}\n</function>\n</tool_call>'),
+      ],
+      (c) => ({ output: `hit ${c.id}`, summary: 's' }),
+      { guards: { maxToolTurnsWithoutText: 2 }, language: () => 'vi' },
+    )
+    h.loop.run('tìm')
+    await settle()
+    expect(h.events.onDone.mock.calls[0]![0].text).toBe(agentErrorText('noReply', 'vi'))
+    expect(h.events.onText.mock.calls.every((c) => !(c[0] as string).includes('<tool_call>'))).toBe(
+      true,
+    )
+  })
+
   it('keeps normal text that merely starts with a bracket', async () => {
     const h = harness([textTurn('[1] Báo cáo quý 3 nằm ở thư mục Tài chính.')], () => ({
       output: 'x',

@@ -39,6 +39,17 @@ describe('stripInternalNotes', () => {
     expect(stripInternalNotes(CONTEXT_OMITTED_NOTE)).toBe('')
     expect(stripInternalNotes(`${CONTEXT_SUPERSEDES_NOTE}\nXin chào`)).toBe('Xin chào')
     expect(stripInternalNotes(`${COMPLETED_VIA_TOOLS_TEXT} Xong rồi.`)).toBe('Xong rồi.')
+    expect(
+      stripInternalNotes(
+        '[Current state: no previous tool results; need to look it up.]\n\nXin lỗi, tôi chưa rõ.',
+      ),
+    ).toBe('Xin lỗi, tôi chưa rõ.')
+    expect(
+      stripInternalNotes(
+        '<tool_call>\n<function=search_knowledge_base>\n{}\n</function></tool_call>',
+        true,
+      ),
+    ).toBe('')
     expect(stripInternalNotes('[ERROR: Agent failed: something]\n\nLời giải thích')).toBe(
       'Lời giải thích',
     )
