@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./agy-activity": "./src/agy-activity.ts",
     "./agy-chat": "./src/agy-chat.ts",
+    "./agy-models": "./src/agy-models.ts",
     "./agy-cli": "./src/agy-cli.ts",
     "./agy-ocr": "./src/agy-ocr.ts",
     "./agy-usage": "./src/agy-usage.ts",

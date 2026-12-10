@@ -11,6 +11,8 @@ import {
   probeAgyUsable,
 } from '@genoffice/ai-provider'
 import { AgyInstaller } from '@genoffice/ai-provider/agy-install'
+import { diagHook } from '@genoffice/ai-provider/diag-hook'
+import { migrateAgyModelId, migrateAgyModelList } from '@genoffice/ai-provider/agy-models'
 import { AgyLogin } from '@genoffice/ai-provider/agy-login'
 import {
   agyUsageCliMissing,
@@ -260,17 +262,39 @@ export function registerAgyChat(deps: AgyChatDeps): void {
    * The identity is part of the answer: if the person points Antigravity at a different
    * executable while a probe is in flight, the catalog is retaken for the executable that is
    * configured now, so an answer produced by one CLI can never authorize a model for another.
+   *
+   * A cold `agy models` takes 9-14 s on the person's machine and the cache lives 3 minutes, so a
+   * read never makes the chat box wait for the refresh: an expired answer is served at once and
+   * refreshed behind it (listAgyModels `staleOk`); when the refresh lands and the list moved, every
+   * window is told to read the state again. Only the very first read has nothing to serve and waits.
    */
+  let lastCatalogKey = ''
+  const catalogKey = (models: readonly string[]): string => models.join('\n')
   const catalog = async (): Promise<{
     models: string[]
     error?: string
     cliPath: string | undefined
   }> => {
     let cliPath = getCliPath()
-    let result = await listAgyModels(cliPath)
+    const options = (forPath: string | undefined) => ({
+      staleOk: true,
+      onRefreshed: (fresh: { models: string[]; error?: string }) => {
+        if (getCliPath() !== forPath || fresh.error || fresh.models.length === 0) return
+        const moved = catalogKey(fresh.models) !== lastCatalogKey
+        lastCatalogKey = catalogKey(fresh.models)
+        const migrated = migrateStoredModels(fresh.models)
+        // a migration already told the windows; a plain change of the list tells them here
+        if (moved && !migrated) notifyModelChange(false)
+      },
+    })
+    let result = await listAgyModels(cliPath, undefined, options(cliPath))
     if (getCliPath() !== cliPath) {
       cliPath = getCliPath()
-      result = await listAgyModels(cliPath)
+      result = await listAgyModels(cliPath, undefined, options(cliPath))
+    }
+    if (!result.error && result.models.length > 0) {
+      lastCatalogKey = catalogKey(result.models)
+      migrateStoredModels(result.models)
     }
     return { models: result.models, ...(result.error ? { error: result.error } : {}), cliPath }
   }
@@ -289,9 +313,10 @@ export function registerAgyChat(deps: AgyChatDeps): void {
     getCliPath,
   )
 
-  // Reading the chat box must not change anything: the enabled list and the selection are
-  // resolved from what is already stored, and a catalog failure is reported rather than
-  // repaired by writing a fallback over the user's choice.
+  // Reading the chat box does not rewrite a person's choice: the enabled list and the selection are
+  // resolved from what is already stored, and a catalog failure is reported rather than repaired
+  // by writing a fallback over it. The one write is the migration of an id the CLI retired to its
+  // current equivalent (migrateStoredModels), made when the CLI's own list proves the equivalent.
   deps.ipcMain.handle(AGY_CHAT_CHANNELS.state, async (): Promise<AgyChatState> => {
     // Resolve the catalog first, then read the settings, so a choice made while the catalog was
     // in flight is reported rather than an older snapshot.
@@ -362,6 +387,54 @@ export function registerAgyChat(deps: AgyChatDeps): void {
       window.webContents.send(AGY_CHAT_CHANNELS.modelChanged)
       if (settingsAlsoChanged) window.webContents.send('ai:settings-changed')
     }
+  }
+
+  /**
+   * Map the stored choices that name a model the CLI retired (Gemini 3.x Flash/Pro, Claude 4.x) to
+   * their Gemini 4 / Claude 5.5 equivalents, but only when the CLI that just answered lists the
+   * equivalent: the selected chat model and the list of models switched on for the chat box. A
+   * model the CLI still lists, and any id that is not of a retired generation, is never touched.
+   * Synchronous on purpose (no await between reading and writing), so it cannot interleave with
+   * another settings mutation. Returns whether anything was written; one log line per run.
+   */
+  function migrateStoredModels(models: readonly string[]): boolean {
+    const moves: Array<{ from: string; to: string }> = []
+    let selectionChanged = false
+    let listChanged = false
+    const current = selectedModel()
+    const target = current ? migrateAgyModelId(current, models) : undefined
+    if (current && target) {
+      try {
+        const stamp = ++mutationStamp
+        if (applySelectedModel(target, stamp)) {
+          selectionChanged = true
+          moves.push({ from: current, to: target })
+        }
+      } catch {
+        // the old id stays; the next catalog read tries again
+      }
+    }
+    const saved = readAppSettings(deps.settingsPath())[AGY_CHAT_MODELS_KEY]
+    if (Array.isArray(saved)) {
+      const ids = saved.filter((id): id is string => typeof id === 'string')
+      const next = migrateAgyModelList(ids, models)
+      if (next.changed && next.models.length > 0) {
+        try {
+          writeAppSetting(deps.settingsPath(), AGY_CHAT_MODELS_KEY, next.models)
+          listChanged = true
+          for (const move of next.moves)
+            if (!moves.some((m) => m.from === move.from)) moves.push(move)
+        } catch {
+          // the old list stays; the next catalog read tries again
+        }
+      }
+    }
+    if (!selectionChanged && !listChanged) return false
+    diagHook.info('ai', 'agy.settings-migrated', {
+      moves: moves.map((m) => `${m.from}>${m.to}`).join(','),
+    })
+    notifyModelChange(selectionChanged)
+    return true
   }
 
   deps.ipcMain.handle(AGY_CHAT_CHANNELS.catalog, async (): Promise<AgyChatCatalog> => {
@@ -523,7 +596,10 @@ export function registerAgyChat(deps: AgyChatDeps): void {
   void app.whenReady().then(() => {
     const timer = setTimeout(() => {
       void shouldReadAgyUsageAtLaunch(aiSettings(), probeUsableOnce).then((yes) => {
-        if (yes) void usage.refresh()
+        if (!yes) return
+        void usage.refresh()
+        // warm the model list (and map retired stored ids) so the first chat box read is instant
+        void catalog().catch(() => undefined)
       })
     }, STARTUP_CHECK_DELAY_MS)
     timer.unref?.()
