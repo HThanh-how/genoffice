@@ -21,6 +21,20 @@ export class LocalLlmError extends Error {
   }
 }
 
+/** What the native host really opened, as opposed to what Settings asked for. */
+export interface BackendInfo {
+  /** Backend that is running the model: the CPU build, or the GPU API of the prebuilt package. */
+  kind: 'cpu' | 'vulkan' | 'cuda' | 'metal'
+  /** GPU the backend runs on, e.g. "AMD Radeon 780M Graphics"; absent on the CPU. */
+  device?: string | undefined
+  /** The "gpu" setting that was requested ('cpu' is also what a bare `false` means). */
+  requested: 'cpu' | 'auto' | 'vulkan'
+  /** True when the request could not be honoured and the model runs on another backend. */
+  fellBack: boolean
+  /** Why: 'init-failed' | 'init-timeout' | 'previous-failure' | 'low-memory'; absent when nothing fell back. */
+  reason?: 'init-failed' | 'init-timeout' | 'previous-failure' | 'low-memory' | undefined
+}
+
 export interface LocalOptions {
   gpu: 'cpu' | 'auto' | 'vulkan'
   threads: number
@@ -31,7 +45,11 @@ export interface LocalOptions {
 }
 
 export const DEFAULT_LOCAL_OPTIONS: LocalOptions = {
-  gpu: 'cpu',
+  // "auto" opens the GPU backend when the machine has a working driver and falls back to the CPU on
+  // any failure (host/backend.ts). Measured on a Radeon 780M: prompt processing 6x faster than 6 CPU
+  // threads (about 900 against 140 tokens/s), first answer 11-19 s against 27-37 s. Someone who chose a
+  // backend keeps it: only an absent or unreadable setting takes this value.
+  gpu: 'auto',
   threads: 6,
   contextSize: 32768,
   keepHotMinutes: 10,
@@ -45,7 +63,10 @@ export function localOptions(value?: Partial<LocalOptions>): LocalOptions {
       ? Math.max(min, Math.min(max, Math.floor(n)))
       : fallback
   return {
-    gpu: value?.gpu === 'auto' || value?.gpu === 'vulkan' ? value.gpu : 'cpu',
+    gpu:
+      value?.gpu === 'cpu' || value?.gpu === 'auto' || value?.gpu === 'vulkan'
+        ? value.gpu
+        : DEFAULT_LOCAL_OPTIONS.gpu,
     threads: bounded(value?.threads, DEFAULT_LOCAL_OPTIONS.threads, 1, 64),
     contextSize: bounded(value?.contextSize, 32768, 2048, 32768),
     keepHotMinutes: bounded(value?.keepHotMinutes, 10, 0, 120),
@@ -115,6 +136,8 @@ export type HostEvent =
       loaded: boolean
       busy: boolean
       contextSize?: number
+      /** Set once the native backend is open; absent from hosts that predate it. */
+      backend?: BackendInfo
       loadTimings?: { verifyMs: number; backendMs: number; modelMs: number; contextMs: number }
       rssBytes: number
     }

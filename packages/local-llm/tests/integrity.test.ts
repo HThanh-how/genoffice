@@ -36,7 +36,7 @@ describe('pinned integrity and policy', () => {
     expect(modelUrl()).toContain(`/resolve/${LFM_MANIFEST.revision}/`)
     expect(LFM_MANIFEST.mirrorable).toBe(false)
     expect(LFM_MANIFEST.files[1]).toMatchObject({ optional: true, purpose: 'vision' })
-    expect(localOptions()).toMatchObject({ gpu: 'cpu', thinking: false, keepHotMinutes: 10 })
+    expect(localOptions()).toMatchObject({ gpu: 'auto', thinking: false, keepHotMinutes: 10 })
   })
   it('budgets memory and refuses insufficient RAM', () => {
     const gib = 1024 ** 3
