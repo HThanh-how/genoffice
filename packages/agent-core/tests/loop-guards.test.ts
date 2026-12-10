@@ -71,6 +71,7 @@ function skill(execute: (c: AgentToolCall) => ToolExecution): AgentSkill {
     tools: [
       { name: 'search', description: 'search', inputSchema: { type: 'object' } },
       { name: 'edit', description: 'edit', inputSchema: { type: 'object' } },
+      { name: 'do_it', description: 'do', inputSchema: { type: 'object' } },
     ],
     executeTool: execute,
   }
@@ -125,7 +126,7 @@ describe('forced text answer after tool loops', () => {
     )
     h.loop.run('tìm tệp')
     await settle()
-    expect(toolCounts(h.transport)).toEqual([2, 2, 2, 0])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 3, 0])
     const last = h.transport.requests[3]!
     expect(last.messages.at(-1)).toMatchObject({
       role: 'user',
@@ -180,8 +181,25 @@ describe('forced text answer after tool loops', () => {
     )
     h.loop.run('edit things')
     await settle()
-    expect(toolCounts(h.transport)).toEqual([2, 2, 2, 2, 2])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 3, 3, 3])
     expect(h.events.onDone.mock.calls[0]![0].text).toBe('done')
+  })
+
+  it('does not count a streak of file operations as gathering', async () => {
+    const h = harness(
+      [
+        toolTurn(call('1', { n: 1 }, 'do_it')),
+        toolTurn(call('2', { n: 2 }, 'do_it')),
+        toolTurn(call('3', { n: 3 }, 'do_it')),
+        textTurn('Đã chuyển 3 tệp.'),
+      ],
+      (c) => ({ output: `moved ${c.id}`, summary: 's' }),
+      { guards: { maxToolTurnsWithoutText: 2 } },
+    )
+    h.loop.run('chuyển 3 tệp')
+    await settle()
+    expect(toolCounts(h.transport)).toEqual([3, 3, 3, 3])
+    expect(h.events.onDone.mock.calls[0]![0].text).toBe('Đã chuyển 3 tệp.')
   })
 
   it('is off for a provider that sets nothing: long tool runs behave as before', async () => {
@@ -192,7 +210,7 @@ describe('forced text answer after tool loops', () => {
     const h = harness(steps, () => ({ output: `r${Math.random()}`, summary: 's' }))
     h.loop.run('go')
     await settle()
-    expect(h.transport.requests.every((r) => r.tools.length === 2)).toBe(true)
+    expect(h.transport.requests.every((r) => r.tools.length === 3)).toBe(true)
     expect(h.events.onDone.mock.calls[0]![0].text).toBe('final')
   })
 
@@ -212,8 +230,8 @@ describe('forced text answer after tool loops', () => {
       await settle()
       return toolCounts(h.transport)
     }
-    expect(await run()).toEqual([2, 2, 2, 0])
-    expect(await run({ maxToolTurnsWithoutText: 1 })).toEqual([2, 0])
+    expect(await run()).toEqual([3, 3, 3, 0])
+    expect(await run({ maxToolTurnsWithoutText: 1 })).toEqual([3, 0])
   })
 })
 
@@ -272,7 +290,7 @@ describe('tool results that carry nothing', () => {
     )
     h.loop.run('tìm')
     await settle()
-    expect(toolCounts(h.transport)).toEqual([2, 2, 0])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 0])
     expect(h.events.onDone.mock.calls[0]![0].text).toBe('Không tìm thấy.')
   })
 
@@ -283,7 +301,7 @@ describe('tool results that carry nothing', () => {
     })
     h.loop.run('tìm')
     await settle()
-    expect(toolCounts(h.transport)).toEqual([2, 2, 0])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 0])
     expect(h.events.onDone).toHaveBeenCalledOnce()
     expect(h.events.onDone.mock.calls[0]![0].text).not.toBe('')
   })
@@ -302,7 +320,7 @@ describe('tool results that carry nothing', () => {
     )
     h.loop.run('tìm')
     await settle()
-    expect(toolCounts(h.transport)).toEqual([2, 2, 2, 2])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 3, 3])
   })
 })
 
@@ -324,7 +342,7 @@ describe('duplicate tool calls', () => {
     const outputs = toolOutputs(h.loop)
     expect(JSON.parse(outputs[1]!)).toMatchObject({ status: 'duplicate', executed: false })
     expect(outputs[1]).toContain('result A')
-    expect(toolCounts(h.transport)).toEqual([2, 2, 0])
+    expect(toolCounts(h.transport)).toEqual([3, 3, 0])
     expect(h.events.onDone.mock.calls[0]![0].text).toBe('Kết quả A.')
   })
 
@@ -348,6 +366,27 @@ describe('duplicate tool calls', () => {
     await settle()
     expect(execute).toHaveBeenCalledTimes(3)
     expect(h.events.onDone.mock.calls[0]![0].text).toBe('done')
+  })
+
+  it('only blocks lookups: a file operation in between lets the same lookup run again, and operations are never deduplicated', async () => {
+    const execute = vi.fn((c: AgentToolCall) => ({
+      output: `${c.name} ${Math.random()}`,
+      summary: 's',
+    }))
+    const h = harness(
+      [
+        toolTurn(call('1', { path: '/a' }, 'search')),
+        toolTurn(call('2', { path: '/a' }, 'do_it')),
+        toolTurn(call('3', { path: '/a' }, 'search')),
+        toolTurn(call('4', { path: '/a' }, 'do_it')),
+        textTurn('end'),
+      ],
+      execute,
+      { guards: { maxIdenticalToolCalls: 1 } },
+    )
+    h.loop.run('go')
+    await settle()
+    expect(execute).toHaveBeenCalledTimes(4)
   })
 
   it('stays off without limits (polling tools keep working)', async () => {
@@ -613,7 +652,7 @@ describe('summary cancel does not overlap the main request', () => {
     await vi.advanceTimersByTimeAsync(20)
     expect(calls).toHaveLength(4)
     expect(calls[2]!.finished).toBe(true)
-    expect(calls[3]!.request.tools.length).toBe(2)
+    expect(calls[3]!.request.tools.length).toBe(3)
   })
 
   it('does not wait forever for a transport that never confirms', async () => {

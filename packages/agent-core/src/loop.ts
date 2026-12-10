@@ -1479,7 +1479,8 @@ export class AgentLoop<TSnapshot = unknown> {
       // only return what it returned before. Answer from the ledger instead of running
       // it (a mutation clears the ledger); a looping model gets the evidence, not a loop.
       const inputKey = `${call.name}\0${stableInput(call.input)}`
-      const earlier = this.callLedger.get(inputKey)
+      const readOnly = isReadOnlyTool(call.name)
+      const earlier = readOnly ? this.callLedger.get(inputKey) : undefined
       if (earlier && earlier.count >= guards.maxIdenticalToolCalls) {
         results.push({
           id: call.id,
@@ -1575,7 +1576,8 @@ export class AgentLoop<TSnapshot = unknown> {
             : execution.output,
         isError: execution.isError,
       })
-      if (execution.mutated) this.callLedger.clear()
+      // anything that is not a read-only lookup may have changed what a later lookup returns
+      if (execution.mutated || !readOnly) this.callLedger.clear()
       else
         this.callLedger.set(inputKey, {
           count: (earlier?.count ?? 0) + 1,
@@ -1615,7 +1617,11 @@ export class AgentLoop<TSnapshot = unknown> {
 
     // Loop guards: enough tool rounds without prose, or rounds that only failed / came
     // back empty, and the next turn must answer in plain text (no tools) from what exists.
-    this.silentToolTurns = !this.turnText.trim() && !turnMutated ? this.silentToolTurns + 1 : 0
+    // only a streak of lookups counts as "gathering": file operations in a row are the task itself
+    this.silentToolTurns =
+      !this.turnText.trim() && !turnMutated && toolCalls.every((c) => isReadOnlyTool(c.name))
+        ? this.silentToolTurns + 1
+        : 0
     this.unproductiveToolTurns =
       !duplicateInTurn && results.every((r) => r.isError || isEmptyToolOutput(r.output))
         ? this.unproductiveToolTurns + 1
@@ -1700,6 +1706,13 @@ function stableInput(value: unknown): string {
         )
       : v,
   )
+}
+
+/** Tool names that only look something up (search_*, read_*, list_*, get*…): repeating one with nothing changed is pointless. */
+const READ_ONLY_TOOL =
+  /^(?:web_)?(?:search|read|list|get|find|query|view|describe|load|lookup|inspect|count|fetch)(?:$|_|[A-Z0-9])/
+function isReadOnlyTool(name: string): boolean {
+  return READ_ONLY_TOOL.test(name)
 }
 
 const EMPTY_LIST_KEYS = ['results', 'files', 'matches', 'items', 'documents', 'hits', 'candidates']
