@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   LocalLlmClient,
+  LocalLlmError,
   LFM_MANIFEST,
+  localErrorText,
   localOptions,
   type HostProcess,
   type LocalChatRequest,
@@ -234,7 +236,10 @@ export function registerLocalChat(
     await stopPrewarm()
     if (key !== signature || !client) {
       if (client?.state === 'BUSY' || client?.state === 'STARTING')
-        throw new Error('Local model is busy; retry after the current request')
+        throw new LocalLlmError(
+          'BUSY',
+          localErrorText('BUSY', 'Local model is busy; retry after the current request'),
+        )
       await client?.shutdown()
       client = spawnClient(modelPath, options)
       signature = key

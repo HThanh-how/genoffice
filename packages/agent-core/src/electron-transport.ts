@@ -5,6 +5,7 @@ import type {
   AgentToolDef,
   AgentTransport,
   AgentMessage,
+  LoopGuardLimits,
 } from './types'
 
 /**
@@ -144,6 +145,24 @@ export function localCompactionBudget(contextSize: unknown): {
 }
 
 /**
+ * Strict loop guards for the on-device model. Measured on the 2B local model: with the
+ * tools still offered it called them again 13 rounds in a row after an empty result,
+ * repeated an identical call, and ran a plain answer on to the token ceiling. So a
+ * third silent tool round, a second failed/empty round, any repeated read-only call,
+ * runaway or looping text each end tool use and demand a written answer.
+ */
+export const LOCAL_LOOP_GUARDS: LoopGuardLimits = {
+  maxToolTurnsWithoutText: 3,
+  maxUnproductiveToolTurns: 2,
+  maxIdenticalToolCalls: 1,
+  forceTextOnDuplicate: true,
+  // 2048 generated tokens (the local ceiling) are at most about 8k characters; twice that is a runaway
+  maxTextChars: 16 * 1024,
+  repeatedPassageCopies: 3,
+  structuredToolFailures: true,
+}
+
+/**
  * AgentTransport over an Electron IPC bridge: the main process talks to the
  * LLM providers (avoids renderer CORS) and streams chunks back per requestId.
  * Each app wires in its own preload bridge and i18n via the options.
@@ -165,6 +184,10 @@ export function createIpcTransport<S>(options: IpcTransportOptions<S>): AgentTra
       return settings?.provider === 'gemini'
         ? { maxBytes: 128 * 1024, keepRecentBytes: 48 * 1024 }
         : undefined
+    },
+    loopGuards() {
+      const settings = options.getSettings() as { provider?: string } | null
+      return settings?.provider === 'local' ? LOCAL_LOOP_GUARDS : undefined
     },
     stream(request: AgentStreamRequest, cb) {
       let requestId = ''

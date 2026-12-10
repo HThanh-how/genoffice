@@ -187,8 +187,32 @@ export interface AgentStreamHandle {
   cancel(): void
 }
 
+/**
+ * Loop-level guards against degenerate runs, independent of the model. Every
+ * field is optional; an unset field keeps the loop default (guard off, except
+ * the long-standing identical-turn / all-error / redundant-read aborts).
+ */
+export interface LoopGuardLimits {
+  /** Tool rounds that wrote no prose (and changed nothing) before the next turn must answer in plain text. */
+  maxToolTurnsWithoutText?: number
+  /** Consecutive rounds whose every tool result was an error or empty before the next turn must answer in plain text. */
+  maxUnproductiveToolTurns?: number
+  /** Executions of one identical non-mutating (tool, input) per run; later copies are answered from the earlier result, not run. */
+  maxIdenticalToolCalls?: number
+  /** A blocked duplicate call also forces the next turn to answer in plain text. */
+  forceTextOnDuplicate?: boolean
+  /** Streamed characters of one turn's prose before generation is stopped (partial text is kept, run reports an error). */
+  maxTextChars?: number
+  /** Copies of one long passage (about 120 characters) that count as a repetition loop (default: off). */
+  repeatedPassageCopies?: number
+  /** Give the model a structured "error" / "not_found" result, with an instruction not to guess, for failed or empty tools. */
+  structuredToolFailures?: boolean
+}
+
 export interface AgentTransport {
   stream(request: AgentStreamRequest, callbacks: AgentStreamCallbacks): AgentStreamHandle
   /** Optional provider-specific conversation budget; measured in UTF-8 bytes. */
   compactionBudget?(): { maxBytes: number; keepRecentBytes: number } | undefined
+  /** Optional provider-specific loop guards (the local model needs strict ones). */
+  loopGuards?(): LoopGuardLimits | undefined
 }
