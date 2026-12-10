@@ -16,6 +16,7 @@ import {
   routeTools,
   slimSystem,
   slimTurns,
+  toolsRunDry,
 } from '../src/local-prompt'
 
 const RULES =
@@ -417,7 +418,7 @@ describe('conversation turns', () => {
       indexedAt: 1760000000000,
     })
     expect(during.hits[0].score).toBeUndefined()
-    expect(during.hits[0].text.length).toBeLessThanOrEqual(151)
+    expect(during.hits[0].text.length).toBeLessThanOrEqual(121)
     const done = JSON.parse(
       outputOf(
         slimTurns([
@@ -433,6 +434,31 @@ describe('conversation turns', () => {
     expect(done.hits[0].text.length).toBeLessThanOrEqual(61)
   })
 
+  it('keeps the first hits only: three while answering, two once the turn is over', () => {
+    const hits = (n: number) =>
+      Array.from(
+        { length: n },
+        (_, i) => `Ho so/F${i}.docx\n  path: D:\\F${i}.docx\n  snippet: nội dung ${i}`,
+      ).join('\n')
+    const tool: AgentMessage = {
+      role: 'tool',
+      results: [{ id: '1', name: 'search_knowledge_base', output: hits(6) }],
+    }
+    const during = outputOf(slimTurns([user('tìm', false), tool])[1]!)
+    expect(during).toContain('Ho so/F2.docx')
+    expect(during).not.toContain('F3.docx')
+    const after = outputOf(
+      slimTurns([
+        user('tìm', false),
+        tool,
+        { role: 'assistant', text: 'ok' },
+        user('tiếp', false),
+      ])[1]!,
+    )
+    expect(after).toContain('Ho so/F1.docx')
+    expect(after).not.toContain('F2.docx')
+  })
+
   it("caps a finished turn's tool result, never the one the model is reading now", () => {
     const big: AgentMessage = {
       role: 'tool',
@@ -446,7 +472,7 @@ describe('conversation turns', () => {
       { role: 'assistant', text: 'ok' },
       user('tiếp', false),
     ])
-    expect(outputOf(later[1]!).length).toBeLessThanOrEqual(1201)
+    expect(outputOf(later[1]!).length).toBeLessThanOrEqual(601)
   })
 })
 
@@ -461,5 +487,90 @@ describe('whole request', () => {
     expect(after).toBeLessThan(before * 0.45)
     expect(prepared.reduced).toBe(true)
     expect(prepared.expandedTools().length).toBe(skill.tools.length)
+  })
+})
+
+describe('runaway tool use', () => {
+  const call = (n: number): AgentMessage => ({
+    role: 'assistant',
+    text: '',
+    toolCalls: [{ id: `c${n}`, name: 'search_knowledge_base', input: { query: `q${n}` } }],
+  })
+  const result = (n: number, output: string, isError = false): AgentMessage => ({
+    role: 'tool',
+    results: [{ id: `c${n}`, name: 'search_knowledge_base', output, isError }],
+  })
+  const NOTHING = 'no match. Retry with synonyms or the other language.'
+  const EMPTY_HITS = JSON.stringify({ hits: [], pending: 0, errors: 0, modelState: 'ready' })
+
+  it('lets a question with useful results go on', () => {
+    expect(toolsRunDry([user('tìm'), call(1), result(1, 'Ho so/A.docx\n  path: D:\\A.docx')])).toBe(
+      false,
+    )
+    expect(toolsRunDry([user('tìm')])).toBe(false)
+  })
+
+  it('stops granting tools after two empty or failed rounds in a row', () => {
+    expect(toolsRunDry([user('tìm'), call(1), result(1, NOTHING)])).toBe(false)
+    expect(
+      toolsRunDry([user('tìm'), call(1), result(1, NOTHING), call(2), result(2, NOTHING)]),
+    ).toBe(true)
+    expect(
+      toolsRunDry([user('tìm'), call(1), result(1, EMPTY_HITS), call(2), result(2, EMPTY_HITS)]),
+    ).toBe(true)
+    expect(
+      toolsRunDry([
+        user('tìm'),
+        call(1),
+        result(1, 'Index offline', true),
+        call(2),
+        result(2, 'Index offline', true),
+      ]),
+    ).toBe(true)
+  })
+
+  it('does not count a round that found something, or rounds of an earlier question', () => {
+    expect(
+      toolsRunDry([
+        user('tìm'),
+        call(1),
+        result(1, NOTHING),
+        call(2),
+        result(2, 'Ho so/A.docx\n  path: x'),
+        call(3),
+        result(3, NOTHING),
+      ]),
+    ).toBe(false)
+    expect(
+      toolsRunDry([
+        user('a'),
+        call(1),
+        result(1, NOTHING),
+        call(2),
+        result(2, NOTHING),
+        { role: 'assistant', text: 'Không có.' },
+        user('b', false),
+      ]),
+    ).toBe(false)
+  })
+
+  it('caps the tool rounds of one question', () => {
+    const rounds: AgentMessage[] = [user('đọc')]
+    for (let n = 1; n <= 6; n++) rounds.push(call(n), result(n, `trang ${n}`))
+    expect(toolsRunDry(rounds.slice(0, 11))).toBe(false)
+    expect(toolsRunDry(rounds)).toBe(true)
+  })
+
+  it('is only applied to the Home toolset', () => {
+    const docs = [{ name: 'insertBlocks', description: 'x', inputSchema: {} }]
+    const messages: AgentMessage[] = [
+      user('a'),
+      call(1),
+      result(1, NOTHING),
+      call(2),
+      result(2, NOTHING),
+    ]
+    expect(prepareLocalRequest('Edit.', messages, docs).dry).toBe(false)
+    expect(prepareLocalRequest(SYSTEM, messages, skill.tools).dry).toBe(true)
   })
 })

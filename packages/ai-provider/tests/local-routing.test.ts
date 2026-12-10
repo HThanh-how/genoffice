@@ -69,6 +69,29 @@ describe('local request shaping', () => {
     expect(request.prefix).toBeUndefined()
   })
 
+  it('answers instead of searching again once the searches keep coming back empty', async () => {
+    const empty = 'no match. Retry with synonyms or the other language.'
+    const round = (n: number): AgentMessage[] => [
+      {
+        role: 'assistant',
+        text: '',
+        toolCalls: [{ id: `c${n}`, name: 'search_knowledge_base', input: { query: `q${n}` } }],
+      },
+      { role: 'tool', results: [{ id: `c${n}`, name: 'search_knowledge_base', output: empty }] },
+    ]
+    const transport = vi.fn<LocalChatTransport>(async (_c, _r, emit) => answer(emit))
+    setLocalChatTransport(transport)
+    await streamLocal(base, system, [...messages, ...round(1), ...round(2)], homeTools, 64, cb())
+    const request = transport.mock.calls[0]![1]
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(request.tools).toEqual([])
+    expect(request.system).toContain('say no matching file was found')
+    expect(request.prefix).toBeUndefined()
+    // one empty round is not enough
+    await streamLocal(base, system, [...messages, ...round(1)], homeTools, 64, cb())
+    expect(transport.mock.calls[1]![1].tools.length).toBeGreaterThan(0)
+  })
+
   it('can be switched off: the request is exactly what the loop built', async () => {
     const transport = vi.fn<LocalChatTransport>(async (_c, _r, emit) => answer(emit))
     setLocalChatTransport(transport)

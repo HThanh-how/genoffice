@@ -20,6 +20,8 @@ export interface LocalPrepared {
   reduced: boolean
   /** names of the tool classes the conversation touched (diagnostics and tests) */
   intents: string[]
+  /** the tools keep coming back empty: grant none and make the model answer */
+  dry: boolean
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -265,39 +267,52 @@ function shrinkKnowledgeContext(block: string): string {
 
 const CITE_LINE = /\n[ \t]*cite: filenav:\/\/\S+(?=\n|$)/g
 const SNIPPET_LINE = /(\n[ \t]*snippet: )([^\n]*)/g
-/** A search hit keeps this much text in the turn it was asked in, and less once the turn is done. */
-const SNIPPET_CHARS = 150
+/**
+ * A search hit is only evidence for the answer written right after it, so the model reads a few
+ * short hits instead of every candidate: prompt tokens are the wait at ~100 per second.
+ */
+const HITS_KEPT = 3
+const SNIPPET_CHARS = 120
+/** Once the turn is over only a reminder of what was found stays in the history. */
+const OLD_HITS_KEPT = 2
 const OLD_SNIPPET_CHARS = 60
-const OLD_RESULT_CHARS = 1200
+const OLD_RESULT_CHARS = 600
 
 const cut = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max).trimEnd()}…`
 
 /**
- * Search results are the bulk of a tool turn and a snippet is only evidence for the answer that is
- * written right after it. Anything that is not a plain list of hits is returned as it came.
+ * Trims a search result: first hits only, short snippets, no cite links. Anything that is not a
+ * list of hits (a file page, an error) is returned as it came while the turn is in progress.
  */
 function trimToolOutput(output: string, done: boolean): string {
   const max = done ? OLD_SNIPPET_CHARS : SNIPPET_CHARS
+  const keep = done ? OLD_HITS_KEPT : HITS_KEPT
   let out = output.replace(CITE_LINE, '')
   if (out.trimStart().startsWith('{')) {
     try {
       const json = JSON.parse(out) as { hits?: Record<string, unknown>[] }
       if (Array.isArray(json.hits)) {
-        const hits = json.hits.map((hit) => {
-          const { score: _score, indexedAt: _indexedAt, ...rest } = hit
+        const hits = json.hits.slice(0, keep).map((hit) => {
+          const { score: _score, indexedAt, ...rest } = hit
           return {
-            ...(done ? rest : { ...rest, indexedAt: _indexedAt }),
+            ...rest,
+            ...(done ? {} : { indexedAt }),
             ...(typeof hit.text === 'string' ? { text: cut(hit.text, max) } : {}),
           }
         })
         out = JSON.stringify({ ...json, hits })
       }
     } catch {
-      // not JSON after all: the plain-text rules below still apply
+      // not JSON after all: nothing more to trim
     }
-  } else {
-    out = out.replace(SNIPPET_LINE, (_match, head: string, text: string) => head + cut(text, max))
+  } else if (/\n[ \t]*snippet: /.test(out)) {
+    // hits of the knowledge-base search start at column 0 (`folder/name`), their fields are indented
+    const blocks = out.split(/\n(?=\S)/)
+    out = blocks
+      .slice(0, keep)
+      .join('\n')
+      .replace(SNIPPET_LINE, (_match, head: string, text: string) => head + cut(text, max))
   }
   return done ? cut(out, OLD_RESULT_CHARS) : out
 }
@@ -348,6 +363,47 @@ export function slimTurns(messages: readonly AgentMessage[]): AgentMessage[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// runaway tool use
+// ---------------------------------------------------------------------------------------------
+
+/** After this many tool rounds in a row that found nothing, the model is asked to answer instead. */
+const UNPRODUCTIVE_ROUNDS = 2
+/** A hard stop for one question however the rounds went. */
+const MAX_TOOL_ROUNDS = 6
+
+function unproductive(result: { output: string; isError?: boolean | undefined }): boolean {
+  if (result.isError) return true
+  const text = result.output.trim()
+  return (
+    text === '' ||
+    /^no match\b/i.test(text) ||
+    /^no knowledge-base file/i.test(text) ||
+    /"hits"\s*:\s*\[\s*\]/.test(text)
+  )
+}
+
+/**
+ * True when the model keeps calling tools that return nothing (or fail) for the current question.
+ * A 2B model then repeats the same search with new words instead of saying nothing was found, so
+ * the next request grants no tools and the answer comes from what is already known.
+ */
+export function toolsRunDry(messages: readonly AgentMessage[]): boolean {
+  let lastUser = -1
+  messages.forEach((message, index) => {
+    if (message.role === 'user') lastUser = index
+  })
+  const rounds = messages.slice(lastUser + 1).filter((message) => message.role === 'tool')
+  if (rounds.length >= MAX_TOOL_ROUNDS) return true
+  let dry = 0
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const round = rounds[i]
+    if (round?.role !== 'tool' || !round.results.every(unproductive)) break
+    dry++
+  }
+  return dry >= UNPRODUCTIVE_ROUNDS
+}
+
+// ---------------------------------------------------------------------------------------------
 // entry point
 // ---------------------------------------------------------------------------------------------
 
@@ -366,6 +422,7 @@ export function prepareLocalRequest(
       home: false,
       reduced: false,
       intents: [],
+      dry: false,
       expandedTools: () => tools,
     }
   const routed = routeTools(tools, messages)
@@ -377,6 +434,7 @@ export function prepareLocalRequest(
     home: true,
     reduced: routed.tools.length < tools.length,
     intents: routed.intents,
+    dry: toolsRunDry(messages),
     expandedTools: () => tools.map(compactTool),
   }
 }

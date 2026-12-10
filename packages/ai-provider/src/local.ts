@@ -52,16 +52,18 @@ export async function streamLocal(
     config.local?.toolRouting === false ? undefined : prepareLocalRequest(system, messages, tools)
   const toWire = (list: AgentToolDef[]) =>
     list.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
-  let grantedTools = prepared?.tools ?? tools
+  // tools that keep coming back empty: answer from what is known (the plain-answer retry's request)
+  const dry = prepared?.dry === true
+  let grantedTools = dry ? [] : (prepared?.tools ?? tools)
   let expanded = false
   // a fresh object per attempt: a transport may keep the one it was handed
   const build = (): LocalChatRequest => ({
-    system: prepared?.system ?? system,
+    system: (prepared?.system ?? system) + (dry ? RETRY_INSTRUCTION : ''),
     messages: prepared?.messages ?? messages,
     tools: toWire(grantedTools),
     maxTokens,
     thinking: config.local?.thinking === true,
-    ...(prepared?.home && prepared.intents.length === 0 && !expanded
+    ...(prepared?.home && prepared.intents.length === 0 && !expanded && !dry
       ? { prefix: 'default' as const }
       : {}),
   })
@@ -128,7 +130,7 @@ export async function streamLocal(
         )
           throw error
         // the model asked for a tool the routed set left out: grant the full set and try once more
-        if (attempt === 0 && prepared?.reduced && !expanded) {
+        if (attempt === 0 && prepared?.reduced && !expanded && !dry) {
           expanded = true
           grantedTools = prepared.expandedTools()
           diagHook.warn('ai', 'local.tools-expanded', { from: granted.length, to: tools.length })
