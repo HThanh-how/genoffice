@@ -621,10 +621,17 @@ const config = {
   },
   files: [
     'out/**',
+    // node-llama-cpp ships one prebuilt package per backend. Only the CPU build of this platform (or the
+    // Metal build on Apple Silicon) is always shipped; CUDA is far too large (hundreds of MB of NVIDIA
+    // runtime) and stays out. Windows x64 also gets the Vulkan build (about 72 MiB unpacked, about +9 MB in the
+    // installer): the local model runs its prompt about 6x faster on the integrated GPUs of ordinary
+    // laptops, and node-llama-cpp opens it only when a Vulkan driver is present, after probing it in a
+    // throw-away process; packages/local-llm/src/host/backend.ts falls back to the CPU build when it cannot.
+    // Linux x64 has a Vulkan package too and is kept out on purpose: nothing has measured it there.
     '!node_modules/@node-llama-cpp/*cuda*/**',
-    '!node_modules/@node-llama-cpp/*vulkan*/**',
     '!node_modules/@node-llama-cpp/**',
-    'node_modules/@node-llama-cpp/${os}-${arch}{,-metal}/**',
+    'node_modules/@node-llama-cpp/${os}-${arch}{,-metal,-vulkan}/**',
+    '!node_modules/@node-llama-cpp/linux-*-vulkan/**',
     '!node_modules/node-llama-cpp/llama/localBuilds/**',
     // tesseract.js-core ships six builds x (wasm + wasm.js); Node reads the plain .wasm next to the .js
     // (never the base64 .wasm.js browser twin). All six builds stay: tesseract.js 7.0.0's Node getCore

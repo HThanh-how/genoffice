@@ -5,6 +5,8 @@ import { LFM_MANIFEST } from '@genoffice/local-llm/manifest'
 import type { LocalModelState } from '../../../shared/local-model'
 import { useI18n } from '../locale'
 import { localChatCopy } from '../i18n/strings-local-chat'
+import { localBackendCopy } from '../i18n/strings-local-backend'
+import { backendLine } from './local-backend-label'
 import { SettingsCard, SettingsRow } from './settings-ui/SettingsCard'
 
 export function LocalModelSettings({
@@ -16,6 +18,7 @@ export function LocalModelSettings({
 }) {
   const { lang } = useI18n()
   const c = localChatCopy(lang)
+  const b = localBackendCopy(lang)
   const options = localOptions(config.local)
   const [state, setState] = useState<LocalModelState>({ status: 'checking', percent: 0 })
   const [pending, setPending] = useState(false)
@@ -65,6 +68,11 @@ export function LocalModelSettings({
       {state.error && (
         <p className="set-field-desc" role="alert">
           {state.error}
+        </p>
+      )}
+      {state.backend && (
+        <p className="set-field-desc" role="status" data-testid="local-backend">
+          {backendLine(state.backend, b)}
         </p>
       )}
       <SettingsRow>
@@ -171,7 +179,7 @@ export function LocalModelSettings({
             </select>
           }
         />
-        <p className="set-field-desc">{c.gpuWarning}</p>
+        <p className="set-field-desc">{b.gpuNote}</p>
         <SettingsRow
           label={<label htmlFor="local-context">{c.context}</label>}
           control={

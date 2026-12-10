@@ -1,6 +1,7 @@
 import { app, utilityProcess } from 'electron'
 import { join } from 'node:path'
 import { LocalLlmClient, LFM_MANIFEST, localOptions, type HostProcess } from '@genoffice/local-llm'
+import type { BackendInfo, HostEvent } from '@genoffice/local-llm/protocol'
 import { setLocalChatTransport } from '@genoffice/ai-provider/local'
 import { setLocalChatLanguage } from '@genoffice/ai-provider/local-copy'
 import { normalizeLang, type Lang } from '@genoffice/i18n'
@@ -10,6 +11,12 @@ let client: LocalLlmClient | undefined
 let signature = ''
 let resolver: (() => Promise<string>) | undefined
 let onFailure: ((error: unknown) => Promise<void>) | undefined
+let backend: BackendInfo | undefined
+
+/** The backend the native host really opened for the loaded model; absent while none is loaded. */
+export function localChatBackend(): BackendInfo | undefined {
+  return client && client.state !== 'STOPPED' ? backend : undefined
+}
 
 /** Whitelist OS essentials; cloud credentials and application secrets are never inherited. */
 export function nativeHostEnvironment(): NodeJS.ProcessEnv {
@@ -71,7 +78,13 @@ export function registerLocalChat(
           child.stderr?.on('data', (chunk: Buffer) => {
             tail = (tail + chunk.toString('utf8')).slice(-4000)
           })
+          // the host reports the backend it opened with the status of a loaded model
+          child.on('message', (event: HostEvent) => {
+            if (event.type === 'status' && event.loaded) backend = event.backend
+            else if (event.type === 'status' && !event.loaded) backend = undefined
+          })
           child.on('exit', (code) => {
+            backend = undefined
             if (code) console.error(`[local-chat] native host exited (${code}): ${tail.trim()}`)
           })
           return child as unknown as HostProcess
