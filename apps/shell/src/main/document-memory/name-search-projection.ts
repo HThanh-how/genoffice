@@ -887,7 +887,7 @@ export function backfillNameProjectionBatch(
       .prepare(
         `
         SELECT d.id, d.name, d.path
-        FROM documents d
+        FROM documents d NOT INDEXED
         WHERE d.excluded = 0 AND d.id > ?
         ORDER BY d.id ASC
         LIMIT ?;
@@ -1090,7 +1090,7 @@ export function backfillNameProjectionBatch(
     .prepare(
       `
       SELECT d.id, d.name, d.path
-      FROM documents d
+      FROM documents d NOT INDEXED
       LEFT JOIN document_name_projection p ON p.document_id = d.id
       WHERE d.excluded = 0 AND p.document_id IS NULL AND d.id > ?
       ORDER BY d.id ASC
@@ -1104,7 +1104,7 @@ export function backfillNameProjectionBatch(
       .prepare(
         `
         SELECT d.id, d.name, d.path
-        FROM documents d
+        FROM documents d NOT INDEXED
         LEFT JOIN document_name_projection p ON p.document_id = d.id
         WHERE d.excluded = 0 AND p.document_id IS NULL
         ORDER BY d.id ASC

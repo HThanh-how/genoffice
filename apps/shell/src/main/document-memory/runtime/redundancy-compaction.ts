@@ -19,6 +19,7 @@ import {
 import { familyLabel } from './redundancy-family'
 import type { DocumentPlan, FamilyModel, RedundancyParams } from './redundancy-plan'
 import { compactAfterRetentionBatch } from './retention-compaction'
+import { checkpointTwoPhase } from '../storage/wal'
 import { FTS_SETTLE_FACTOR } from './fts-settle'
 import {
   computeValueDensity,
@@ -40,7 +41,8 @@ import {
  * never candidates. Originals on disk are never read or written here; compaction only shrinks the index, and a
  * re-extraction (retry / read-now / open) restores a skeleton document completely.
  */
-export type RedundancyStoppedReason = 'target-reached' | 'exhausted-candidates' | 'cancelled' | 'error'
+export type RedundancyStoppedReason =
+  'target-reached' | 'exhausted-candidates' | 'cancelled' | 'error'
 
 export interface RedundancyCompactionOptions {
   params?: Partial<RedundancyParams>
@@ -128,13 +130,14 @@ function emptyTier(): TierReport {
 /** Used pages x page size after a checkpoint: the file size once the freelist is vacuumed. Cheap, no filesystem. */
 export function logicalDatabaseBytes(db: DatabaseSync): number {
   try {
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    checkpointTwoPhase(db)
   } catch {
     // busy reader: the number below is still a correct logical size
   }
   const pageSize = (db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size
   const pages = (db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count
-  const free = (db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count
+  const free = (db.prepare('PRAGMA freelist_count').get() as { freelist_count: number })
+    .freelist_count
   return Math.max(0, pages - free) * pageSize
 }
 
@@ -164,7 +167,12 @@ export function describeFamilies(
        FROM document_redundancy WHERE family_size >= 3 AND boilerplate_ratio >= ?
        GROUP BY family_key ORDER BY sum(boilerplate_bytes) DESC LIMIT ?`,
     )
-    .all(minRatio, limit) as Array<{ family_key: string; docs: number; ratio: number; bytes: number }>
+    .all(minRatio, limit) as Array<{
+    family_key: string
+    docs: number
+    ratio: number
+    bytes: number
+  }>
   return {
     found: base.families,
     documentsInFamilies: base.docs,
@@ -186,8 +194,11 @@ function originalIntact(db: DatabaseSync, originalId: number): boolean {
               EXISTS (SELECT 1 FROM document_skeleton s WHERE s.document_id = d.id AND s.stage = 'skeleton') AS skel
        FROM documents d WHERE d.id = ?`,
     )
-    .get(originalId) as { excluded: number; evicted: number; chunks: number; skel: number } | undefined
-  return Boolean(row && row.excluded === 0 && row.evicted === 0 && row.chunks >= 1 && row.skel === 0)
+    .get(originalId) as
+    { excluded: number; evicted: number; chunks: number; skel: number } | undefined
+  return Boolean(
+    row && row.excluded === 0 && row.evicted === 0 && row.chunks >= 1 && row.skel === 0,
+  )
 }
 
 export async function runRedundancyCompaction(
@@ -198,7 +209,9 @@ export async function runRedundancyCompaction(
   const params = resolveParams(options.params)
   const now = options.now ?? Date.now()
   const measure = async (): Promise<number> => {
-    const v = options.measurePhysicalBytes ? await options.measurePhysicalBytes() : logicalDatabaseBytes(db)
+    const v = options.measurePhysicalBytes
+      ? await options.measurePhysicalBytes()
+      : logicalDatabaseBytes(db)
     if (!Number.isFinite(v) || v < 0) throw new Error('Invalid storage measurement')
     return v
   }
@@ -220,12 +233,18 @@ export async function runRedundancyCompaction(
   }
   const dirty = new Map<string, number>()
   const cancelled = (): boolean => Boolean(options.shouldContinue && !options.shouldContinue())
-  const finish = (reason: RedundancyStoppedReason, bytesAfter: number): { report: RedundancyCompactionReport; bytesAfter: number } => {
+  const finish = (
+    reason: RedundancyStoppedReason,
+    bytesAfter: number,
+  ): { report: RedundancyCompactionReport; bytesAfter: number } => {
     report.stoppedReason = reason
     report.bytesAfter = bytesAfter
     report.freedBytes = Math.max(0, report.bytesBefore - bytesAfter)
     report.durationMs = Date.now() - started
-    report.affectedAnnSpaces = [...dirty.entries()].map(([spaceId, desiredGeneration]) => ({ spaceId, desiredGeneration }))
+    report.affectedAnnSpaces = [...dirty.entries()].map(([spaceId, desiredGeneration]) => ({
+      spaceId,
+      desiredGeneration,
+    }))
     try {
       report.families = describeFamilies(db, params.minDocRatio)
     } catch {
@@ -255,7 +274,8 @@ export async function runRedundancyCompaction(
 
     const reached = (): boolean =>
       current <= options.targetFloorBytes ||
-      (options.stopAtFreedBytes !== undefined && report.bytesBefore - current >= options.stopAtFreedBytes)
+      (options.stopAtFreedBytes !== undefined &&
+        report.bytesBefore - current >= options.stopAtFreedBytes)
     if (reached()) return finish('target-reached', current)
 
     const models = new Map<string, FamilyModel>()
@@ -317,7 +337,12 @@ export async function runRedundancyCompaction(
         for (const c of candidates) {
           const duplicate = c.duplicateOf !== null && originalIntact(db, c.duplicateOf)
           const plan = planDocument(db, c.documentId, modelFor(c.familyKey), params, { duplicate })
-          const target = { documentId: c.documentId, hash: c.hash, activeChunkSetId: c.activeChunkSetId, familyKey: c.familyKey }
+          const target = {
+            documentId: c.documentId,
+            hash: c.hash,
+            activeChunkSetId: c.activeChunkSetId,
+            familyKey: c.familyKey,
+          }
           if (!plan || plan.droppedChars < params.minReclaimChars) {
             report.skippedDocuments++
             continue
@@ -337,7 +362,9 @@ export async function runRedundancyCompaction(
           }
         }
         const res: CompactionBatchResult =
-          tier === 'vectors' ? dropBoilerplateVectors(db, vectorItems) : applySkeletonBatch(db, skeletonItems)
+          tier === 'vectors'
+            ? dropBoilerplateVectors(db, vectorItems)
+            : applySkeletonBatch(db, skeletonItems)
         tierReport.documents += res.documents
         tierReport.vectorsDeleted += res.vectorsDeleted
         tierReport.vectorBytesDeleted += res.vectorBytesDeleted
@@ -345,7 +372,8 @@ export async function runRedundancyCompaction(
         tierReport.chunksDropped += res.chunksDropped
         tierReport.textBytesRemoved += res.textBytesRemoved
         report.staleSkipped += res.skippedStale
-        for (const s of res.affectedSpaces) dirty.set(s.spaceId, Math.max(dirty.get(s.spaceId) ?? 0, s.desiredGeneration))
+        for (const s of res.affectedSpaces)
+          dirty.set(s.spaceId, Math.max(dirty.get(s.spaceId) ?? 0, s.desiredGeneration))
         if (tier === 'skeleton') {
           for (const id of res.affectedDocumentIds) {
             const plan = plans.get(id)
@@ -360,7 +388,11 @@ export async function runRedundancyCompaction(
         current = await measure()
         if (tier === 'skeleton' && options.settleFtsDeletes) {
           unsettledTextBytes += res.textBytesRemoved
-          if (unsettledTextBytes > 0 && current - FTS_SETTLE_FACTOR * unsettledTextBytes <= options.targetFloorBytes) await settleNow()
+          if (
+            unsettledTextBytes > 0 &&
+            current - FTS_SETTLE_FACTOR * unsettledTextBytes <= options.targetFloorBytes
+          )
+            await settleNow()
         }
         if (reached()) {
           tierReport.bytesFreed += Math.max(0, tierStart - current)
@@ -408,25 +440,50 @@ const FTS_COPY_FACTOR = 1.4 // bigram FTS text + index overhead relative to the 
 export function planDisplacement(
   db: DatabaseSync,
   neededBytes: number,
-  options: { params?: Partial<RedundancyParams>; now?: number; incomingImportance?: ImportanceClass; incomingBytes?: number; agePolicy?: AgePolicy } = {},
+  options: {
+    params?: Partial<RedundancyParams>
+    now?: number
+    incomingImportance?: ImportanceClass
+    incomingBytes?: number
+    agePolicy?: AgePolicy
+  } = {},
 ): DisplacementPlan {
   const params = resolveParams(options.params)
   const now = options.now ?? Date.now()
-  const plan: DisplacementPlan = { neededBytes, candidates: [], estimatedFreeBytes: 0, sufficient: false }
+  const plan: DisplacementPlan = {
+    neededBytes,
+    candidates: [],
+    estimatedFreeBytes: 0,
+    sufficient: false,
+  }
   if (!(neededBytes > 0)) {
     plan.sufficient = true
     return plan
   }
   ensureRedundancySchema(db)
-  const maxDensity = incomingDensityCeiling(options.incomingImportance, options.incomingBytes ?? neededBytes, now, options.agePolicy)
+  const maxDensity = incomingDensityCeiling(
+    options.incomingImportance,
+    options.incomingBytes ?? neededBytes,
+    now,
+    options.agePolicy,
+  )
   let after: { density: number; documentId: number } | undefined
   while (plan.estimatedFreeBytes < neededBytes) {
-    const page = selectCompactionCandidates(db, { tier: 'skeleton', limit: 100, nowMs: now, minRatio: params.minDocRatio, maxDensity, after, agePolicy: options.agePolicy })
+    const page = selectCompactionCandidates(db, {
+      tier: 'skeleton',
+      limit: 100,
+      nowMs: now,
+      minRatio: params.minDocRatio,
+      maxDensity,
+      after,
+      agePolicy: options.agePolicy,
+    })
     if (page.length === 0) break
     const last = page[page.length - 1]!
     after = { density: last.density, documentId: last.documentId }
     for (const c of page) {
-      const vectors = c.stage === 'none' ? Math.round(c.vectorBytes * Math.min(1, c.boilerplateRatio * 1.1)) : 0
+      const vectors =
+        c.stage === 'none' ? Math.round(c.vectorBytes * Math.min(1, c.boilerplateRatio * 1.1)) : 0
       const text = Math.round(c.boilerplateBytes * (1 + FTS_COPY_FACTOR))
       const skeleton = text + (c.stage === 'none' ? c.vectorBytes - vectors : 0) + vectors
       plan.candidates.push({
@@ -447,18 +504,26 @@ export function planDisplacement(
 }
 
 /** Candidates must be worth less (per byte) than what is being admitted. */
-function incomingDensityCeiling(importance: ImportanceClass | undefined, bytes: number, now: number, agePolicy?: AgePolicy): number {
-  return computeValueDensity({
-    importance: importance ?? 'important',
-    lastTouchMs: now,
-    opened: false,
-    nowMs: now,
-    boilerplateRatio: 0,
-    familySize: 1,
-    isDuplicate: false,
-    textBytes: Math.max(1, bytes) / 2,
-    vectorBytes: 0,
-  }, agePolicy)
+function incomingDensityCeiling(
+  importance: ImportanceClass | undefined,
+  bytes: number,
+  now: number,
+  agePolicy?: AgePolicy,
+): number {
+  return computeValueDensity(
+    {
+      importance: importance ?? 'important',
+      lastTouchMs: now,
+      opened: false,
+      nowMs: now,
+      boilerplateRatio: 0,
+      familySize: 1,
+      isDuplicate: false,
+      textBytes: Math.max(1, bytes) / 2,
+      vectorBytes: 0,
+    },
+    agePolicy,
+  )
 }
 
 export interface DisplacementRequest {
@@ -496,7 +561,10 @@ export interface DisplacementResult {
 export async function freeSpaceForImportantDoc(
   db: DatabaseSync,
   request: DisplacementRequest,
-  options: Omit<RedundancyCompactionOptions, 'targetFloorBytes' | 'stopAtFreedBytes' | 'maxDensity'> = {},
+  options: Omit<
+    RedundancyCompactionOptions,
+    'targetFloorBytes' | 'stopAtFreedBytes' | 'maxDensity'
+  > = {},
 ): Promise<DisplacementResult> {
   const measure = async (): Promise<number> =>
     options.measurePhysicalBytes ? await options.measurePhysicalBytes() : logicalDatabaseBytes(db)
@@ -506,7 +574,9 @@ export async function freeSpaceForImportantDoc(
     used = await measure()
     const needsRoom =
       request.neededBytes > 0 &&
-      (request.force === true || used >= request.budgetBytes * CACHE_RETENTION_HIGH_WATERMARK || used + request.neededBytes > request.budgetBytes)
+      (request.force === true ||
+        used >= request.budgetBytes * CACHE_RETENTION_HIGH_WATERMARK ||
+        used + request.neededBytes > request.budgetBytes)
     if (!needsRoom) {
       return {
         status: 'not-needed',
@@ -524,7 +594,12 @@ export async function freeSpaceForImportantDoc(
       now,
       targetFloorBytes: -1,
       stopAtFreedBytes: request.neededBytes,
-      maxDensity: incomingDensityCeiling(request.incomingImportance, request.neededBytes, now, options.agePolicy),
+      maxDensity: incomingDensityCeiling(
+        request.incomingImportance,
+        request.neededBytes,
+        now,
+        options.agePolicy,
+      ),
       batchDocuments: options.batchDocuments ?? 2,
       analysisMaxRounds: options.analysisMaxRounds ?? 3,
     })

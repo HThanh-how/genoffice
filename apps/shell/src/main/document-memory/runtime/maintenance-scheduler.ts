@@ -33,6 +33,8 @@ import {
 import type { AnnRebuildRequest } from './ann-rebuild-after-compaction'
 import { resolveAgePolicy } from './value-density'
 
+import { shouldCheckpoint, walFileBytes, WAL_BUDGET_BYTES } from '../storage/wal'
+
 export const FTS_MERGE_PAGES = 8
 export const VACUUM_STEP_MAX_PAGES = 256
 export const INITIAL_MAINTENANCE_DELAY_MS = 5_000
@@ -76,6 +78,8 @@ export class MaintenanceScheduler {
   private gcRunning = false
   private vacuumRunning = false
   private periodicRunning = false
+  private walCheckpointRunning = false
+  private lastWalBytes = 0
   private backfillRunning = false
   private disposed = false
   private epoch = 0
@@ -790,6 +794,42 @@ export class MaintenanceScheduler {
     }
   }
 
+  /** Size of the write-ahead log at the last periodic look (bytes); diagnostics and tests. */
+  getWalBytes(): number {
+    return this.lastWalBytes
+  }
+
+  /**
+   * The main-thread connection never checkpoints (a checkpoint inside a COMMIT is a stall), so the log only shrinks
+   * when this asks the indexing worker to copy it back into the database: PASSIVE every time the log is above the
+   * threshold (it takes no writer lock), TRUNCATE for the tail once the log is back under budget.
+   */
+  async runWalCheckpoint(): Promise<void> {
+    if (this.isStopped() || this.walCheckpointRunning || !this.options.askWorker) return
+    const dbPath = this.options.store.dbPath
+    if (!dbPath) return
+    this.walCheckpointRunning = true
+    try {
+      const bytes = await walFileBytes(dbPath)
+      this.lastWalBytes = bytes
+      if (!shouldCheckpoint(bytes) || this.isStopped()) return
+      // a long PASSIVE copy of a backlog may take minutes: the worker serves its own queue meanwhile
+      const reply = await this.options.askWorker(
+        { type: 'wal-checkpoint', truncate: bytes <= WAL_BUDGET_BYTES },
+        300_000,
+      )
+      if (reply && 'result' in reply && reply.result && typeof reply.result === 'object') {
+        const after = (reply.result as { walBytesAfter?: unknown }).walBytesAfter
+        if (typeof after === 'number') this.lastWalBytes = after
+      }
+    } catch (error) {
+      if (!this.isStopped())
+        console.warn('[MaintenanceScheduler] WAL checkpoint failed:', safeError(error))
+    } finally {
+      this.walCheckpointRunning = false
+    }
+  }
+
   async runPeriodicMaintenance(): Promise<void> {
     if (this.isStopped() || this.periodicRunning) return
     if (this.isPaused()) {
@@ -802,6 +842,8 @@ export class MaintenanceScheduler {
     this.periodicRunning = true
     const opEpoch = this.epoch
     try {
+      // not awaited: the checkpoint is the worker's long job, the rest of the cycle must not queue behind its file stat
+      void this.runWalCheckpoint()
       let accounting = await this.collectAccountingSafe(opEpoch)
       if (!this.isValid(opEpoch)) return
 

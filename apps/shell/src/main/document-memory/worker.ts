@@ -86,6 +86,7 @@ import { mediaKindOfPath } from './media/media-kinds'
 import { prepareForTesseract } from './local-ocr/tesseract-prepare'
 import { readOcrRecoveryPage } from './storage/repositories/ocr-recovery-repository'
 import { orientTesseractImage } from './local-ocr/orientation-image'
+import { runWalMaintenance } from './storage/wal'
 import { TrueOcrEngine } from './local-ocr/trueocr-engine'
 import type { LocalOcrRecognizeInput } from './runtime/local-ocr-engine'
 let trueOcrEngine: TrueOcrEngine | undefined
@@ -436,6 +437,7 @@ onIndexRequest(
     roots?: string[]
     rootStates?: Array<{ root: string; online: boolean }>
     manual?: boolean
+    truncate?: boolean
     afterId?: number
     backupPath?: string
     dbPath?: string
@@ -527,6 +529,12 @@ onIndexRequest(
             getWorkerStore().runIncrementalVacuum({ maxPages: 256, batchPages: 256 }),
           )
           result = { vacuumResult, durationMs: Date.now() - started }
+        } else if (request.type === 'wal-checkpoint') {
+          result = await withBackgroundBudget(async () =>
+            runWalMaintenance(getWorkerStore().rawDb, indexingWorkerData.dbPath!, {
+              truncate: request.truncate === true,
+            }),
+          )
         } else if (request.type === 'junk-purge-step') {
           result = await withBackgroundBudget(async () => runJunkPurgeStep(getWorkerStore()))
         } else if (request.type === 'set-storage-budget') {
