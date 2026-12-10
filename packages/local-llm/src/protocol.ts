@@ -42,6 +42,10 @@ export interface LocalOptions {
   keepHotMinutes: number
   thinking: boolean
   autoDownload: boolean
+  /** narrow the granted tools to the request's intent and shorten the prompt (local chat only) */
+  toolRouting: boolean
+  /** evaluate the stable prompt prefix while idle so the first question starts at once */
+  prewarm: boolean
 }
 
 export const DEFAULT_LOCAL_OPTIONS: LocalOptions = {
@@ -55,6 +59,8 @@ export const DEFAULT_LOCAL_OPTIONS: LocalOptions = {
   keepHotMinutes: 10,
   thinking: false,
   autoDownload: true,
+  toolRouting: true,
+  prewarm: true,
 }
 
 export function localOptions(value?: Partial<LocalOptions>): LocalOptions {
@@ -72,6 +78,8 @@ export function localOptions(value?: Partial<LocalOptions>): LocalOptions {
     keepHotMinutes: bounded(value?.keepHotMinutes, 10, 0, 120),
     thinking: value?.thinking === true,
     autoDownload: value?.autoDownload !== false,
+    toolRouting: value?.toolRouting !== false,
+    prewarm: value?.prewarm !== false,
   }
 }
 
@@ -103,6 +111,13 @@ export interface LocalChatRequest {
   tools: LocalTool[]
   maxTokens: number
   thinking?: boolean
+  /**
+   * Evaluate the stable prompt prefix (system + tools) and stop: nothing is generated and no
+   * messages are needed. Old hosts ignore the field and see an ordinary request.
+   */
+  prewarm?: boolean
+  /** the tool set is the default one every ordinary question starts from (kept to prewarm it again) */
+  prefix?: 'default'
   sampling?: Partial<{
     temperature: number
     topK: number

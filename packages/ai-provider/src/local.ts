@@ -9,6 +9,7 @@ import type { AiProviderConfig, AiChatResponse } from './types'
 import type { StreamCallbacks } from './protocols/shared'
 import { localChatText } from './local-copy'
 import { diagHook } from './diag-hook'
+import { prepareLocalRequest } from './local-prompt'
 
 // LFM can finish a Home search with just `[file:0]`. The citation renderer drops that unknown
 // id, so non-empty raw output is not necessarily an answer. Keep these prefixes buffered until
@@ -46,21 +47,35 @@ export async function streamLocal(
     throw new LocalLlmError('NOT_READY', localChatText().limits)
   if (!transport)
     throw new LocalLlmError('NOT_READY', `${localChatText().missing} — ${localChatText().title}`)
-  const request: LocalChatRequest = {
-    system,
-    messages,
-    tools: tools.map(({ name, description, inputSchema }) => ({
-      name,
-      description,
-      inputSchema,
-    })),
+  // a short, stable prompt: the device evaluates every token itself (see local-prompt.ts)
+  const prepared =
+    config.local?.toolRouting === false ? undefined : prepareLocalRequest(system, messages, tools)
+  const toWire = (list: AgentToolDef[]) =>
+    list.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+  // tools that keep coming back empty: answer from what is known (the plain-answer retry's request)
+  const dry = prepared?.dry === true
+  let grantedTools = dry ? [] : (prepared?.tools ?? tools)
+  let expanded = false
+  // a fresh object per attempt: a transport may keep the one it was handed
+  const build = (): LocalChatRequest => ({
+    system: (prepared?.system ?? system) + (dry ? RETRY_INSTRUCTION : ''),
+    messages: prepared?.messages ?? messages,
+    tools: toWire(grantedTools),
     maxTokens,
     thinking: config.local?.thinking === true,
+    ...(prepared?.home && prepared.intents.length === 0 && !expanded && !dry
+      ? { prefix: 'default' as const }
+      : {}),
+  })
+  const retryRequest = (): LocalChatRequest => {
+    const { prefix: _prefix, ...rest } = build()
+    return { ...rest, system: (prepared?.system ?? system) + RETRY_INSTRUCTION, tools: [] }
   }
   let usage: { inputTokens: number; outputTokens: number; thoughtsTokenCount: number } | undefined
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       cb.signal.throwIfAborted()
+      const granted = grantedTools
       let text = ''
       let streamed = false
       let toolCalls = 0
@@ -69,13 +84,7 @@ export async function streamLocal(
       try {
         await transport(
           config,
-          attempt === 0
-            ? request
-            : {
-                ...request,
-                system: system + RETRY_INSTRUCTION,
-                tools: [],
-              },
+          attempt === 0 ? build() : retryRequest(),
           (event) => {
             cb.onActivity?.()
             switch (event.type) {
@@ -95,7 +104,7 @@ export async function streamLocal(
                 cb.onReasoningDelta?.(event.text)
                 break
               case 'toolcall':
-                validateLocalToolCall(event.call, attempt === 0 ? tools : [])
+                validateLocalToolCall(event.call, attempt === 0 ? granted : [])
                 toolCalls++
                 cb.onToolCall(event.call)
                 break
@@ -120,6 +129,14 @@ export async function streamLocal(
           toolCalls
         )
           throw error
+        // the model asked for a tool the routed set left out: grant the full set and try once more
+        if (attempt === 0 && prepared?.reduced && !expanded && !dry) {
+          expanded = true
+          grantedTools = prepared.expandedTools()
+          diagHook.warn('ai', 'local.tools-expanded', { from: granted.length, to: tools.length })
+          attempt--
+          continue
+        }
         invalidTool = true
       }
       cb.signal.throwIfAborted()

@@ -69,6 +69,11 @@ export function registerLocalModel(language: () => Lang): void {
         await manager.refresh()
     },
     language,
+    // pre-evaluate the Home prompt once the app is up, but only for people who use the local model
+    async () => {
+      await initialize
+      return manager.state.status === 'ready' && activeProvider(await settings()) === 'local'
+    },
   )
   ipcMain.handle('local-model:license', () => shell.openExternal(LFM_MANIFEST.license.url))
   ipcMain.handle('local-model:status', () => withBackend(manager.state))
