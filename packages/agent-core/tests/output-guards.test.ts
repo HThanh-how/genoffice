@@ -43,6 +43,12 @@ describe('stripInternalNotes', () => {
       'Lời giải thích',
     )
     expect(stripInternalNotes('[System] stop now.\n\nTrả lời đây.')).toBe('Trả lời đây.')
+    expect(stripInternalNotes('Tool gathering has stopped. Answer now.\n\nCó 2 tệp.')).toBe(
+      'Có 2 tệp.',
+    )
+    expect(stripInternalNotes('Answer the latest user request directly in plain sentences.')).toBe(
+      '',
+    )
   })
   it('holds back a partial marker and releases ordinary text', () => {
     expect(stripInternalNotes('[')).toBe('')
@@ -52,6 +58,13 @@ describe('stripInternalNotes', () => {
     expect(stripInternalNotes('[1] Có ba tệp.')).toBe('[1] Có ba tệp.')
     expect(stripInternalNotes('(Ghi chú) nội dung')).toBe('(Ghi chú) nội dung')
     expect(stripInternalNotes('Chào')).toBe('Chào')
+  })
+  it('treats a lone partial marker as plain text once the turn is over', () => {
+    expect(stripInternalNotes('A')).toBe('')
+    expect(stripInternalNotes('A', true)).toBe('A')
+    expect(stripInternalNotes('[', true)).toBe('[')
+    expect(stripInternalNotes('(completed tool', true)).toBe('(completed tool')
+    expect(stripInternalNotes(CONTEXT_SUPERSEDES_NOTE, true)).toBe('')
   })
   it('keeps the loop constants and this list in step', () => {
     expect(stripInternalNotes(COMPLETED_VIA_TOOLS_TEXT)).toBe('')

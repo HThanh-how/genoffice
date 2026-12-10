@@ -1286,6 +1286,16 @@ export class AgentLoop<TSnapshot = unknown> {
     const { events, skill, captureSnapshot } = this.options
     const toolCalls = this.toolCalls
 
+    // Streaming held back anything that might still turn into an internal note; now that
+    // the turn is over, a lone "A" or "[" is the answer.
+    if (!this.cancelled) {
+      const full = stripInternalNotes(this.turnRawText, true)
+      if (full !== this.turnText) {
+        this.turnText = full
+        if (full) events?.onText?.(full)
+      }
+    }
+
     // The reply was only a bracketed note of the loop's own (a small model echoing it
     // after a cancelled turn): never an answer. One retry with a plain-text nudge on
     // the tail of the request; if it fails again the run ends with the localized

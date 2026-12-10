@@ -41,19 +41,24 @@ const INTERNAL_NOTES: ReadonlyArray<{ prefix: string; end: 'bracket' | 'paragrap
   { prefix: '[Document context attached to this earlier request omitted;', end: 'bracket' },
   { prefix: '[ERROR: Agent failed', end: 'bracket' },
   { prefix: '[System]', end: 'paragraph' },
+  // tail notes the loop appends to a request (FORCE_TEXT_NOTE / ANSWER_DIRECTLY_NOTE in loop.ts)
+  { prefix: 'Tool gathering has stopped.', end: 'paragraph' },
+  { prefix: 'Answer the latest user request', end: 'paragraph' },
   // COMPLETED_VIA_TOOLS_TEXT, the placeholder stored for an assistant turn without prose
   { prefix: '(completed tool actions; no text reply)', end: 'self' },
 ]
 
 /**
  * Text with leading internal notes removed. A text that is still only the start
- * of such a note (the marker may arrive split across deltas) is held back as ''.
+ * of such a note (the marker may arrive split across deltas) is held back as ''
+ * while streaming; `final` says the turn is over, so a lone "A" or "[" is just text.
  */
-export function stripInternalNotes(text: string): string {
+export function stripInternalNotes(text: string, final = false): string {
   let value = text.trimStart()
   for (;;) {
     const note = INTERNAL_NOTES.find(({ prefix }) => value.startsWith(prefix))
-    if (!note) return INTERNAL_NOTES.some(({ prefix }) => prefix.startsWith(value)) ? '' : value
+    if (!note)
+      return !final && INTERNAL_NOTES.some(({ prefix }) => prefix.startsWith(value)) ? '' : value
     let end: number
     if (note.end === 'self') end = note.prefix.length
     else if (note.end === 'bracket') end = value.indexOf(']') + 1 || -1

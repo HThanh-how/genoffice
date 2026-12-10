@@ -502,6 +502,18 @@ describe('internal notes are never an answer', () => {
     expect(h.events.onText.mock.calls.every((c) => (c[0] as string) === '')).toBe(true)
   })
 
+  it.each(['A', 'T', '[', '(', 'Answer'])(
+    'shows a one-token reply %j that looks like the start of a note',
+    async (reply) => {
+      const h = harness([textTurn(reply)], () => ({ output: 'x', summary: 's' }))
+      h.loop.run('chọn đáp án')
+      await settle()
+      expect(h.events.onDone.mock.calls[0]![0].text).toBe(reply)
+      expect(h.transport.requests).toHaveLength(1)
+      expect(h.events.onText.mock.calls.at(-1)![0]).toBe(reply)
+    },
+  )
+
   it('keeps normal text that merely starts with a bracket', async () => {
     const h = harness([textTurn('[1] Báo cáo quý 3 nằm ở thư mục Tài chính.')], () => ({
       output: 'x',
