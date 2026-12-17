@@ -41,6 +41,18 @@ afterAll(() => {
 })
 
 describe('shell preload contract', () => {
+  it.each([
+    [undefined, true],
+    ['missing', false],
+    ['refused', false],
+  ])('maps the open-path IPC result %s to %s for Home chat', async (result, opened) => {
+    const { exposed } = await loadShellPreload({}, { 'home:open-path': result })
+    const api = exposed.aiOffice as {
+      openPath: (path: string, flight?: boolean) => Promise<boolean>
+    }
+    await expect(api.openPath('C:/docs/example.docx', true)).resolves.toBe(opened)
+  })
+
   it('exposes every window.aiOffice method the renderer calls', async () => {
     const { exposed } = await loadShellPreload({})
     const api = exposed.aiOffice

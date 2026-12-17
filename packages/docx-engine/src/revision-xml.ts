@@ -607,7 +607,57 @@ export function resolvePropChangeXml(
     mode === 'accept' || !PROP_CHANGE[changeName]
       ? [remove(change)]
       : revertPropChange(els, xml, change)
-  return applyEdits(xml, edits).replace(/<w:(rPr|trPr|tcPr|tblPrEx)><\/w:\1>/g, '')
+  const resolved = applyEdits(xml, edits)
+  return changeName === 'w:pPrChange'
+    ? resolved
+    : resolved.replace(/<w:(rPr|trPr|tcPr|tblPrEx)><\/w:\1>/g, '')
+}
+
+export type CellParagraphPropertiesPatch =
+  { source: number; mode?: RevisionXmlMode } | 'clear' | null
+
+/** Replay decisions on raw paragraph properties, including those of moved paragraphs. */
+export function patchCellParagraphPropertiesXml(
+  cellXml: string,
+  patches: readonly CellParagraphPropertiesPatch[],
+): string {
+  const els = scan(cellXml)
+  const containers = new Set([0])
+  const paragraphs = new Map<number, { el: El; properties?: El }>()
+  els.forEach((el, index) => {
+    const parent = els[el.parent]
+    if (
+      (el.name === 'w:customXml' && containers.has(el.parent)) ||
+      (el.name === 'w:sdtContent' && parent?.name === 'w:sdt' && containers.has(parent.parent))
+    ) {
+      containers.add(index)
+    } else if (el.name === 'w:p' && containers.has(el.parent)) {
+      paragraphs.set(index, { el })
+    } else if (el.name === 'w:pPr') {
+      const paragraph = paragraphs.get(el.parent)
+      if (paragraph) paragraph.properties = el
+    }
+  })
+  const ordered = [...paragraphs.values()]
+  const edits: Edit[] = []
+  patches.forEach((patch, index) => {
+    const target = ordered[index]
+    if (!patch || !target) return
+    const origin = patch === 'clear' ? target.properties : ordered[patch.source]?.properties
+    if (!origin) return
+    const properties = cellXml.slice(origin.start, origin.end)
+    const mode = patch === 'clear' ? 'accept' : patch.mode
+    const text = mode ? resolvePropChangeXml(properties, 'w:pPrChange', mode) : properties
+    const start = target.properties?.start ?? target.el.innerStart
+    const end = target.properties?.end ?? start
+    if (target.el.selfClosing) {
+      const open = cellXml.slice(target.el.start, target.el.end - 2)
+      edits.push({ start: target.el.start, end: target.el.end, text: `${open}>${text}</w:p>` })
+    } else if (text !== cellXml.slice(start, end)) {
+      edits.push({ start, end, text })
+    }
+  })
+  return applyEdits(cellXml, edits)
 }
 
 /**
@@ -649,4 +699,134 @@ export function cleanMoveRangeMarkers(xml: string): { xml: string; removed: numb
   for (const stack of open.values()) dropped.push(...stack)
   if (dropped.length === 0) return { xml, removed: 0 }
   return { xml: applyEdits(xml, dropped.map(remove)), removed: dropped.length }
+}
+
+/** who wrote one pending tracked change, as the editor's record summary carries it */
+export interface TrackedChangeRecord {
+  kind: 'ins' | 'del' | 'move' | 'formatting'
+  author?: string
+  date?: string
+  /** the record's own w:id (selective accept addresses the XML record by it) */
+  id?: string
+}
+
+/**
+ * Author/date/id summary of every tracked-change record in a fragment. Passthrough
+ * blocks keep their original bytes because their revision constructs (deleted field
+ * instructions, unknown content) have no editable model — so their records surface
+ * through this summary instead: the editor lists them and accept / reject replays
+ * the decision on the block's original bytes with applyRevisionResolutions.
+ */
+/** the id / author / date tuple that identifies one record across models */
+const recordSummaryKey = (
+  kind: string,
+  rec: { id?: string; author?: string; date?: string },
+): string => `${kind}|${rec.id ?? ''}|${rec.author ?? ''}|${rec.date ?? ''}`
+
+/** Structural view of the anchored textbox display models (TextboxDisplay
+ *  without importing the types module — it imports from here). */
+export interface StoryOwnedBoxLike {
+  paras: readonly {
+    runs: readonly {
+      ins?: { id?: string; author?: string; date?: string }
+      del?: { id?: string; author?: string; date?: string }
+    }[]
+    /** a box table cell: its paragraphs, each already a runs array (HfTableCell.paras) */
+    cells?: readonly {
+      paras: readonly (readonly {
+        ins?: { id?: string; author?: string; date?: string }
+        del?: { id?: string; author?: string; date?: string }
+      }[])[]
+    }[]
+  }[]
+}
+
+/**
+ * Drop the records a block's own textbox display models list and resolve
+ * through the story path (the box's runs carry the same ins/del the block
+ * XML does). If they stayed in the summary, a decision that leaves the
+ * display model — a reject empties the runs' marks — would re-list them as
+ * pending protected records, and Accept All could then resolve them on the
+ * original bytes: saving the opposite of what the editor shows.
+ */
+export function dropStoryOwnedRecords(
+  records: readonly TrackedChangeRecord[],
+  boxes: readonly unknown[] | undefined,
+): TrackedChangeRecord[] {
+  const typed = boxes as readonly StoryOwnedBoxLike[] | undefined
+  if (!typed || typed.length === 0) return [...records]
+  const owned = new Set<string>()
+  const addRuns = (
+    runs: readonly {
+      ins?: { id?: string; author?: string; date?: string }
+      del?: { id?: string; author?: string; date?: string }
+    }[],
+  ): void => {
+    for (const run of runs) {
+      if (run.ins) owned.add(recordSummaryKey('ins', run.ins))
+      if (run.del) owned.add(recordSummaryKey('del', run.del))
+    }
+  }
+  for (const box of typed) {
+    for (const para of box.paras) {
+      addRuns(para.runs)
+      for (const cell of para.cells ?? []) for (const runs of cell.paras) addRuns(runs)
+    }
+  }
+  return records.filter(
+    (rec) =>
+      (rec.kind !== 'ins' && rec.kind !== 'del') || !owned.has(recordSummaryKey(rec.kind, rec)),
+  )
+}
+
+export function readTrackedChangeRecords(xml: string): TrackedChangeRecord[] {
+  if (
+    !/<w:(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|numberingChange|\w+Change)[\s/>]/.test(
+      xml,
+    )
+  )
+    return []
+  const out: TrackedChangeRecord[] = []
+  for (const el of scan(xml)) {
+    const type = typeOf(el)
+    if (!type) continue
+    const author = attrOf(el, 'w:author')
+    const date = attrOf(el, 'w:date')
+    const id = attrOf(el, 'w:id')
+    out.push({
+      kind:
+        type === 'insertion'
+          ? 'ins'
+          : type === 'deletion'
+            ? 'del'
+            : type === 'move'
+              ? 'move'
+              : 'formatting',
+      ...(author ? { author } : {}),
+      ...(date ? { date } : {}),
+      ...(id ? { id } : {}),
+    })
+  }
+  return out
+}
+
+/**
+ * The bytes of a block that was deleted whole, as live text: `w:delText` and
+ * `w:delInstrText` become `w:t` and `w:instrText`. A deletion recorded inside
+ * the block keeps its own.
+ */
+export function liveTextOfDeletedBlock(xml: string): string {
+  let depth = 0
+  return xml.replace(
+    /<w:del\b[^>]*>|<\/w:del>|<(\/?)w:del(Text|InstrText)(?=[\s>/])/g,
+    (tag, slash: string | undefined, name: string | undefined) => {
+      if (name === undefined) {
+        if (tag === '</w:del>') depth--
+        else if (!tag.endsWith('/>')) depth++
+        return tag
+      }
+      if (depth > 0) return tag
+      return name === 'Text' ? `<${slash}w:t` : `<${slash}w:instrText`
+    },
+  )
 }

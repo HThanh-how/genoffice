@@ -294,7 +294,8 @@ const homeApi: HomeApi = {
   },
   async openPath(path, flight) {
     if (typeof path !== 'string' || !path) throw new Error('Invalid path.')
-    return ipcRenderer.invoke(HOME_CHANNELS.openPath, path, flight === true)
+    const result = await ipcRenderer.invoke(HOME_CHANNELS.openPath, path, flight === true)
+    return result === undefined
   },
   async browse() {
     await ipcRenderer.invoke(HOME_CHANNELS.browse)
@@ -1240,7 +1241,12 @@ const tabsApi: TabsApi = {
 contextBridge.exposeInMainWorld('aiOfficeTabs', tabsApi)
 
 // open documents dragged from the OS anywhere over Home or the tab strip
-installDropOpenBridge()
+installDropOpenBridge((target) => {
+  if (!(target instanceof Element)) return undefined
+  return (
+    target.closest('[data-docs-drop-tab-id]')?.getAttribute('data-docs-drop-tab-id') ?? undefined
+  )
+})
 
 installRendererDialogs()
 // Antigravity chat model chooser + quota readout (see packages/ui AgyChatBar)

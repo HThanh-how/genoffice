@@ -23,11 +23,11 @@ import {
   cssExactLineCap,
   cssLeadTop,
   cssLineHeight,
+  docLatinBoxCss,
   fontBoxCss,
   autoSpacingPt,
   spaceBeforeProp,
   scaledLatinLineFactor,
-  wordKerns,
 } from './line-metrics'
 import {
   cjkDeclaredLineFactor,
@@ -36,6 +36,7 @@ import {
   cssFontFamily,
   docLatinChainCss,
   declaredFaceMissing,
+  wordKernsFace,
   missingCjkFace,
   isEaLayoutFace,
   isKoreanLayoutFace,
@@ -164,6 +165,7 @@ export function docThemeCss(
     rules.push(
       `.page-wrap, .doc-page, .pv-page { --doc-latin-chain:${docLatinChainCss(fonts.minor)} }`,
     )
+    rules.push(`.page-wrap, .doc-page, .pv-page { ${docLatinBoxCss(fonts.minor).join(';')} }`)
   }
   // No blanket heading rule: Word gives a heading the theme major face only
   // through an asciiTheme/hAnsiTheme reference in its style chain, which
@@ -512,8 +514,22 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
   const normal = defaultParaDisplay(parsed)
   const docSizeHalf = normal?.sizeHalfPoints ?? dd?.sizeHalfPoints ?? 20
   const docKernHalf = normal?.kernHalfPoints ?? dd?.kernHalfPoints
+  // w14 typography exists from Word 2010 layout on (compat 14)
+  const otfLayout = (parsed.compatibilityMode ?? 0) >= 14
+  const docFace = normal?.fontAscii ?? dd?.asciiFont
+  const docOtf = dd?.otf || normal?.otf ? { ...dd?.otf, ...normal?.otf } : undefined
+  const kernsIn = (
+    kernHalf: number | undefined,
+    sizeHalf: number,
+    face: string | undefined,
+    otf: typeof docOtf,
+    bold?: boolean,
+    italic?: boolean,
+  ) => wordKernsFace(kernHalf, sizeHalf, face, otfLayout ? otf : undefined, bold, italic)
+  const docKerns =
+    kernsIn(docKernHalf, docSizeHalf, docFace, docOtf, normal?.bold, normal?.italic) === true
   // styles.css defaults document text to font-kerning:none (Word kerns only under w:kern)
-  if (wordKerns(docKernHalf, docSizeHalf)) {
+  if (docKerns) {
     rules.push('.page-wrap, .doc-page, .pv-page { font-kerning:normal }')
   }
   // settings.xml w:autoHyphenation: Word breaks words at line ends document-wide,
@@ -639,6 +655,7 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
     rules.push(
       `.page-wrap, .doc-page, .pv-page { --doc-latin-chain:${docLatinChainCss(baseLatin)} }`,
     )
+    rules.push(`.page-wrap, .doc-page, .pv-page { ${docLatinBoxCss(baseLatin).join(';')} }`)
     // no size anywhere (HWP exports): Word's built-in default is 10pt, not the editor's 11pt
     const sizeHalf = normal?.sizeHalfPoints ?? dd?.sizeHalfPoints ?? 20
     if (sizeHalf) {
@@ -845,9 +862,14 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
       }
       if (t.wholeTable?.italic) decls.push('font-style:italic')
       if (t.wholeTable?.kernHalfPoints !== undefined) {
-        const on = wordKerns(
+        // the table style carries no face of its own: cell text is in the document's
+        const on = kernsIn(
           t.wholeTable.kernHalfPoints,
           t.wholeTable.sizeHalfPoints ?? docSizeHalf,
+          docFace,
+          docOtf,
+          t.wholeTable.bold ?? normal?.bold,
+          t.wholeTable.italic ?? normal?.italic,
         )
         decls.push(`font-kerning:${on ? 'normal' : 'none'}`)
       }
@@ -893,7 +915,12 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
       else if (t.firstRow.caps === 'small') decls.push('font-variant-caps:small-caps')
       // Word extends header-row formatting over the leading w:tblHeader rows;
       // kept as a comma list because the ink helpers split on ','
-      const headerTr = 'tr[data-repeat-header="1"]:not(tr:not([data-repeat-header="1"]) ~ tr)'
+      // "no row before it that is not a header": every row says which it is
+      // (data-repeat-header 1 or 0, a gap row data-gap-row). Written as
+      // tr:not([data-repeat-header="1"]) ~ tr the left side names nothing, and
+      // each block inserted in the page then restyled every cell after it
+      const headerTr =
+        'tr[data-repeat-header="1"]:not(tr[data-repeat-header="0"] ~ tr):not(tr[data-gap-row] ~ tr)'
       const headed = `${sel}:not([data-tbl-nofirstrow])`
       const firstRowSel = [`${headed} tr:first-child`, `${headed} ${headerTr}`]
         .flatMap((tr) => [`${tr} td`, `${tr} th`])
@@ -1016,7 +1043,10 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
       // the strut alias tail must follow the style's own chain, not the doc base
       decls.push(`--doc-grid-strut-tail:${styleFamily}`)
       if (d.fontAscii)
-        decls.push(`--doc-latin-chain:${docLatinChainCss(styleLatin ?? d.fontAscii)}`)
+        decls.push(
+          `--doc-latin-chain:${docLatinChainCss(styleLatin ?? d.fontAscii)}`,
+          ...docLatinBoxCss(styleLatin ?? d.fontAscii),
+        )
       // style-declared EA face re-anchors the CJK line factor for its paragraphs
       // (runs without their own fonts resolve --doc-line-factor-cjk through this);
       // an empty-theme-slot backfill is not a document choice and stays silent
@@ -1035,7 +1065,7 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
         ...fontBoxCss(cssFontFamily(styleLatin)),
       )
       decls.push(`--doc-grid-strut-tail:${cssFontFamily(styleLatin)}`)
-      decls.push(`--doc-latin-chain:${docLatinChainCss(styleLatin)}`)
+      decls.push(`--doc-latin-chain:${docLatinChainCss(styleLatin)}`, ...docLatinBoxCss(styleLatin))
     }
     // Latin lines of a paragraph style follow the style's own face, not the
     // body font (Cambria headings under a Calibri body: 1.172 vs 1.22)
@@ -1049,9 +1079,19 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
     if (d.charSpacingTwips !== undefined) decls.push(`letter-spacing:${d.charSpacingTwips / 20}pt`)
     // the inherited threshold is re-tested against the style's own size
     const kernHalf = d.kernHalfPoints ?? docKernHalf
-    if (kernHalf !== undefined && (d.kernHalfPoints !== undefined || d.sizeHalfPoints)) {
-      const on = wordKerns(kernHalf, d.sizeHalfPoints ?? docSizeHalf)
-      decls.push(`font-kerning:${on ? 'normal' : 'none'}`)
+    if (kernHalf !== undefined) {
+      // a style's own face or w14 typography can take kerning on or off against the document's
+      const on =
+        kernsIn(
+          kernHalf,
+          d.sizeHalfPoints ?? docSizeHalf,
+          d.fontAscii ?? docFace,
+          d.otf ? { ...docOtf, ...d.otf } : docOtf,
+          d.bold ?? normal?.bold,
+          d.italic ?? normal?.italic,
+        ) === true
+      if (d.kernHalfPoints !== undefined || d.sizeHalfPoints || on !== docKerns)
+        decls.push(`font-kerning:${on ? 'normal' : 'none'}`)
     }
     if (d.caps === 'all') decls.push('text-transform:uppercase')
     else if (d.caps === 'small') decls.push('font-variant-caps:small-caps')
@@ -1166,6 +1206,16 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
     if (afterAuto) decls.push(`margin-bottom:${cssGridSpacingPt(autoPt)}`)
     else if (afterTwips !== undefined)
       decls.push(`margin-bottom:${cssGridSpacingPt(afterTwips / 20)}`)
+    // inside the flow-root holder a stray line's space after cannot collapse with the next space before
+    if (!afterAuto && afterTwips && !d.contextualSpacing) {
+      const id = CSS.escape(info.styleId)
+      const stray = `[data-style="${id}"].doc-textbox-stray`
+      const holder = `.doc-page > .doc-protected-floating-stray[data-line-style="${id}"]:has(> ${stray})`
+      rules.push(
+        `${holder} { margin-bottom:${cssGridSpacingPt(afterTwips / 20)} }`,
+        `${holder} > ${stray} { margin-bottom:0 }`,
+      )
+    }
     // style-level auto spacing collapses to 0 between two list items (Word),
     // mirroring the .sp-auto-* rules for direct autospacing (styles.css);
     // un-!important so a direct explicit margin (inline, auto turned off) wins —

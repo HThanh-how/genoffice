@@ -48,6 +48,9 @@ describe('genoffice capabilities', () => {
     expect(d.image_search.available).toBe(false)
     expect(d.image_generation.available).toBe(false)
     expect(d.media_analysis.available).toBe(false)
+    // the families a deck style may name, by script: never counted as a configured feature
+    expect(Object.values(d.fonts as Record<string, string[]>).every(Array.isArray)).toBe(true)
+    expect(r.json().summary).not.toContain('fonts')
   })
 
   it('defaults every feature to Antigravity when it is usable and nothing is configured', async () => {
@@ -76,7 +79,7 @@ describe('genoffice capabilities', () => {
       },
       media: {
         imageProvider: 'openai',
-        providers: { openai: { apiKey: 'sk', imageModel: 'gpt-image-1' } },
+        providers: { openai: { apiKey: 'sk', imageModel: 'gpt-image-2.6-sunburst' } },
       },
     })
     const r = await run(['capabilities', '--json'], {

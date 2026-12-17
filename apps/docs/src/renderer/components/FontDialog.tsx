@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { withStepName } from '../commands/undo-names'
 import type { Editor } from '@tiptap/core'
 import type { Mark } from '@tiptap/pm/model'
 import type { Selection, Transaction } from '@tiptap/pm/state'
@@ -8,8 +9,8 @@ import { useI18n, type StringKey } from '../i18n/locale'
 import { fontFamiliesFor, systemFamiliesBesidesCandidates } from '../font-list'
 import { fontSizeLabel, fontSizeOptions, parseFontSize } from '../font-sizes'
 import { useSystemFontFamilies } from '../system-fonts'
-import { charScaleEm, wordKerns } from '../line-metrics'
-import { cssFontFamily } from '../text-layout/font-rules'
+import { charScaleEm } from '../line-metrics'
+import { cssFontFamily, wordKernsFace } from '../text-layout/font-rules'
 import type { FontDefault } from '../design-default'
 import {
   UNDERLINE_STYLES,
@@ -106,6 +107,7 @@ export function charSpacingAttrs(
   touched: ReadonlySet<string>,
   prior: Record<string, unknown>,
   sizeHalfPoints: number,
+  face: { font?: string; otf?: RunOpenType; bold?: boolean; italic?: boolean } = {},
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (touched.has('scale')) {
@@ -130,7 +132,15 @@ export function charSpacingAttrs(
     // an explicit 0 switches kerning off when the style asked for it
     const kernHalfPoints = half ?? (prior.kernHalfPoints != null ? 0 : null)
     out.kernHalfPoints = kernHalfPoints
-    out.kern = wordKerns(kernHalfPoints ?? undefined, sizeHalfPoints) ?? null
+    out.kern =
+      wordKernsFace(
+        kernHalfPoints ?? undefined,
+        sizeHalfPoints,
+        face.font,
+        face.otf,
+        face.bold,
+        face.italic,
+      ) ?? null
   }
   return out
 }
@@ -402,7 +412,12 @@ export function FontDialog({
         touched,
       ),
       ...effects,
-      ...charSpacingAttrs(adv, touched, textAttrs, sizeHalfPoints),
+      ...charSpacingAttrs(adv, touched, textAttrs, sizeHalfPoints, {
+        font: fontLatin || undefined,
+        otf,
+        bold: style === 'bold' || style === 'boldItalic',
+        italic: style === 'italic' || style === 'boldItalic',
+      }),
     }
     const ranges = selectionRanges(editor.state.selection)
     let chain = editor.chain().focus()
@@ -426,7 +441,7 @@ export function FontDialog({
     if (touched.has('strike')) chain = strike ? chain.setMark('strike') : chain.unsetMark('strike')
     if (touched.has('snapToGrid'))
       chain = chain.command(({ tr }) => setRunSnapToGrid(tr, ranges, snapToGrid))
-    chain.run()
+    withStepName('font-dialog', () => chain.run())
     onClose()
   }
 

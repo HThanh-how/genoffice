@@ -21,15 +21,23 @@
  */
 import { NAMED_ACTIONS } from '@genoffice/pptx-engine'
 import {
+  cNvPrIdsInXml,
   elementDurableId,
+  elementSpid,
+  findGroupMember,
   groupChildDurableId,
   listMasterParts,
+  pageMasterPath,
   matchesElementRef,
+  diagramNodeLook,
   parseMasterPart,
+  setDiagramFormat,
+  setDiagramNodeFormat,
   slideDurableId,
+  type DiagramFormatPatch,
 } from '@genoffice/pptx-engine'
 export { elementDurableId, matchesElementRef, slideDurableId }
-import type { OpenedPptx, Slide, SlideElement } from '@genoffice/pptx-engine'
+import type { OpenedPptx, PassthroughElement, Slide, SlideElement } from '@genoffice/pptx-engine'
 
 export class GuidedError extends Error {}
 
@@ -217,10 +225,16 @@ export function opNames(): string[] {
 function resolvePart(ctx: OpContext, op: Op, part: string): Slide {
   let slide = ctx.parts.get(part)
   if (!slide) {
-    const known = listMasterParts(ctx.opened.archive)
-    if (!known.some((p) => p.partPath === part)) {
+    // slide masters and layouts, then the notes and handout masters the deck has
+    const known = [
+      ...listMasterParts(ctx.opened.archive).map((p) => p.partPath),
+      ...(['notes', 'handout'] as const)
+        .map((kind) => pageMasterPath(ctx.opened.archive, kind))
+        .filter((p): p is string => !!p),
+    ]
+    if (!known.includes(part)) {
       throw new GuidedError(
-        `op "${op.op}": no master/layout part "${part}". Available: [${known.map((p) => p.partPath).join(', ')}].`,
+        `op "${op.op}": no master/layout part "${part}". Available: [${known.join(', ')}].`,
       )
     }
     const parsed = parseMasterPart(ctx.opened.archive, part)
@@ -310,6 +324,51 @@ export function resolveElement(
   return { index, slide, el }
 }
 
+/**
+ * The target when it is a real diagram in one of this app's layouts: a format op
+ * on it is laid on the diagram's own parts, for every step at once. Null for any
+ * other element, which the op then resolves as it always did.
+ */
+export function resolveDiagram(
+  ctx: OpContext,
+  op: Op,
+): { index: number; el: PassthroughElement } | null {
+  if (op.group || op.target?.part) return null
+  const { index, slide } = resolveSlide(ctx, op)
+  const id = op.target?.el
+  const el = typeof id === 'string' ? slide.elements.find((x) => matchesElementRef(x, id)) : null
+  return el?.type === 'passthrough' && el.diagram && !el.diagram.textOnly ? { index, el } : null
+}
+
+/**
+ * A format pick on a diagram: on the one item `op.node` names (indexes from the top), else
+ * on every item at once. False when nothing changed.
+ */
+export function formatDiagram(
+  ctx: OpContext,
+  op: Op,
+  diagram: { index: number; el: PassthroughElement },
+  patch: DiagramFormatPatch,
+): boolean {
+  if (op.node === undefined)
+    return setDiagramFormat(ctx.opened, diagram.index, diagram.el.id, patch)
+  const path = op.node
+  if (!Array.isArray(path) || !path.length || !path.every((i) => Number.isInteger(i) && i >= 0)) {
+    throw new GuidedError(
+      `op "${op.op}": "node" is the place of one item of the diagram as indexes from the top, e.g. [1] or [1, 0]; leave it out for every item.`,
+    )
+  }
+  if (patch.fill || patch.lineColor) {
+    const look = diagramNodeLook(ctx.opened, diagram.index, diagram.el.id, path as number[])
+    if (look && !look.hasShape) {
+      throw new GuidedError(
+        `op "${op.op}": that item of the diagram has no shape of its own to fill or outline; it is text in the shape of the item above it.`,
+      )
+    }
+  }
+  return setDiagramNodeFormat(ctx.opened, diagram.index, diagram.el.id, path as number[], patch)
+}
+
 /** Group ops carry the group's top-level id (parse-time or durable); returns the
     parse-time id the engine matches, with a guided listing on a miss. */
 export function resolveGroup(op: Op, slideIdx: number, groups: SlideElement[]): string {
@@ -332,20 +391,53 @@ export function resolveGroup(op: Op, slideIdx: number, groups: SlideElement[]): 
   return grp.id
 }
 
-/** Group-child references may be durable too: translate to the child's parse-time
-    id (what the engine matches) by walking the group's children. Unknown refs pass
-    through unchanged — the engine call then fails with its own guided error. */
+/** Group-member references may be durable too: translate to the member's parse-time
+    id (what the engine matches) by walking the group's members, through the groups
+    inside it. Unknown refs pass through unchanged — the engine call then fails with
+    its own guided error. */
 export function resolveGroupChildId(slide: Slide, groupId: string, ref: string): string {
   const grp = slide.elements.find((x) => x.id === groupId && x.type === 'group')
-  const children = (grp as { children?: SlideElement[] } | undefined)?.children
-  const child = children?.find(
-    (c) =>
-      c.id === ref ||
-      (grp && groupChildDurableId(grp, c) === ref) ||
-      // nvId form: what children showed before creationId continuity landed
-      elementDurableId(c) === ref,
-  )
+  const find = (children: SlideElement[] | undefined): SlideElement | undefined => {
+    for (const c of children ?? []) {
+      if (
+        c.id === ref ||
+        (grp && groupChildDurableId(grp, c) === ref) ||
+        // nvId form: what children showed before creationId continuity landed
+        elementDurableId(c) === ref
+      )
+        return c
+      const below = find((c as { children?: SlideElement[] }).children)
+      if (below) return below
+    }
+    return undefined
+  }
+  const child = find((grp as { children?: SlideElement[] } | undefined)?.children)
   return child ? child.id : ref
+}
+
+/**
+ * The shape id an animation names for an object: a top-level element, or with `group`
+ * (the top-level group's id) a member of that group at any depth. A member the model
+ * leaves out because it is hidden is named `nv:<cNvPr id>`, as the Selection Pane does.
+ */
+export function resolveAnimTarget(
+  slide: Slide,
+  ref: string,
+  group?: string,
+): { spid: number; el: SlideElement | null } | null {
+  if (!group) {
+    const el = slide.elements.find((x) => matchesElementRef(x, ref))
+    const spid = el ? elementSpid(el) : null
+    return el && spid != null ? { spid, el } : null
+  }
+  const grp = slide.elements.find((g) => g.type === 'group' && matchesElementRef(g, group))
+  if (!grp) return null
+  const el = findGroupMember(slide, grp.id, resolveGroupChildId(slide, grp.id, ref))?.chain.at(-1)
+  if (el?.nvId != null) return { spid: Number(el.nvId), el }
+  const held = /^nv:(\d+)$/.exec(ref)
+  if (!held || Number(held[1]) === elementSpid(grp)) return null
+  const spid = Number(held[1])
+  return cNvPrIdsInXml(grp.anchor.originalXml).has(spid) ? { spid, el: null } : null
 }
 
 /** A `link` value: url / slide / named show action, or null to remove. */
