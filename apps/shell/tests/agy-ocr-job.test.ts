@@ -742,7 +742,7 @@ describe('reading files', () => {
       [1, 2, 3, 4, 5],
       [6, 7],
     ])
-    expect(r.recognizeCalls[0]!.model).toBe('gemini-3.8-flash-low')
+    expect(r.recognizeCalls[0]!.model).toBe('gemini-4-hydrogen-low')
     expect(r.recognizeCalls[0]!.images).toHaveLength(5)
     expect(r.host.pages.get('/long.pdf')!.get(2)).toContain('Nguyễn')
     expect(r.host.reindexed).toEqual(['/long.pdf'])

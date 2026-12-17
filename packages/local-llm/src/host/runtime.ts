@@ -9,12 +9,14 @@ import {
   type LlamaContext,
   type ChatModelFunctions,
   type GbnfJsonSchema,
+  type Token,
 } from 'node-llama-cpp'
 import { contextBudget } from '../budget'
 import { openLlama } from './backend'
 import { availableMemoryBytes } from './memory'
 import { fitMessages } from './fit'
 import { buildHistory } from './history'
+import { commonPrefixLength, MIN_PREFIX_TOKENS, PREFIX_CHUNK_TOKENS, stablePrefix } from './prefix'
 import { verifyModel } from '../integrity'
 import { LFM_SAMPLING } from '../manifest'
 import {
@@ -177,6 +179,28 @@ export class NativeHost {
         { description: tool.description, params: tool.inputSchema as GbnfJsonSchema },
       ]),
     )
+    const before = chat.sequence.tokenMeter.getState()
+    const started = performance.now()
+    if (request.prewarm) {
+      const prefixTokens = await this.primePrefix(request, functions, signal)
+      signal.throwIfAborted()
+      this.send({
+        id,
+        type: 'usage',
+        usage: {
+          inputTokens: prefixTokens,
+          outputTokens: 0,
+          evaluatedPromptTokens:
+            chat.sequence.tokenMeter.getState().usedInputTokens - before.usedInputTokens,
+          thoughtTokens: 0,
+          elapsedMs: performance.now() - started,
+          ttftMs: null,
+          rssBytes: process.memoryUsage().rss,
+        },
+      })
+      this.send({ id, type: 'done', stopReason: 'prewarm' })
+      return
+    }
     const promptTokens = (messages: LocalMessage[]): number =>
       chat.chatWrapper
         .generateContextState({
@@ -201,10 +225,9 @@ export class NativeHost {
         `Local context exceeded: ${inputTokens} prompt tokens / ${this.context!.contextSize}. Shorten the conversation or increase context in Settings.`,
       )
     const maxTokens = Math.min(Math.max(1, Math.floor(request.maxTokens || 2048)), 16384, room)
-    const started = performance.now()
     let ttft: number | null = null
     let thoughtTokens = 0
-    const before = chat.sequence.tokenMeter.getState()
+    await this.primePrefix(request, functions, signal)
     const sampling = { ...LFM_SAMPLING, ...request.sampling }
     const result = await chat.generateResponse(history, {
       ...sampling,
@@ -263,6 +286,39 @@ export class NativeHost {
       stopReason:
         result.metadata.stopReason === 'maxTokens' ? 'max_tokens' : result.metadata.stopReason,
     })
+  }
+
+  /**
+   * Makes sure the sequence holds the evaluated system + tools prefix and a checkpoint right after
+   * it, so a later request that starts with the same prefix only pays for its own tokens. Does
+   * nothing while the sequence already starts with that prefix (the same conversation going on).
+   */
+  private async primePrefix(
+    request: LocalChatRequest,
+    functions: ChatModelFunctions,
+    signal: AbortSignal,
+  ): Promise<number> {
+    const chat = this.chat!
+    const tokenizer = this.model!.tokenizer
+    const render = (text: string): Token[] =>
+      chat.chatWrapper
+        .generateContextState({
+          chatHistory: buildHistory(request.system, [{ role: 'user', text }]),
+          availableFunctions: functions,
+        })
+        .contextText.tokenize(tokenizer)
+    const prefix = stablePrefix(render('A'), render('B'))
+    if (prefix.length < MIN_PREFIX_TOKENS) return 0
+    const sequence = chat.sequence
+    if (commonPrefixLength(sequence.contextTokens, prefix) === prefix.length) return prefix.length
+    await sequence.adaptStateToTokens(prefix, false)
+    for (let at = sequence.nextTokenIndex; at < prefix.length; at += PREFIX_CHUNK_TOKENS) {
+      signal.throwIfAborted()
+      await sequence.evaluateWithoutGeneratingNewTokens(prefix.slice(at, at + PREFIX_CHUNK_TOKENS))
+    }
+    signal.throwIfAborted()
+    await sequence.takeCheckpoint()
+    return prefix.length
   }
 
   private async dispose(): Promise<void> {

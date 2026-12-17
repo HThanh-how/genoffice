@@ -1,5 +1,6 @@
 import type { AiProviderId, AiProviderMeta } from './types'
 import { AGY_CHAT_DEFAULT_MODEL } from './agy-chat'
+import { agyPreferredModel } from './agy-models'
 
 /**
  * Browser-safe description of the Antigravity CLI provider. It lives apart from agy-cli.ts, which
@@ -10,10 +11,12 @@ import { AGY_CHAT_DEFAULT_MODEL } from './agy-chat'
 export const AGY_PROVIDER_ID = 'agy' satisfies AiProviderId
 
 /**
- * Base Antigravity provider model for media analysis, image understanding and search fallbacks.
- * Chat defaults to AGY_CHAT_DEFAULT_MODEL ('gemini-3.8-flash-high').
+ * Preferred Antigravity model for media analysis, image understanding and search fallbacks:
+ * Gemini 4 Hydrogen at Low effort ('gemini-4-hydrogen-low'). Chat prefers AGY_CHAT_DEFAULT_MODEL
+ * ('gemini-4-hydrogen-high'). Both are preferences: when the CLI's list does not contain them the
+ * run falls back as described on pickAgyModel (agy-models.ts), never to an id the CLI lacks.
  */
-export const AGY_DEFAULT_MODEL = 'gemini-3.8-flash-low'
+export const AGY_DEFAULT_MODEL = agyPreferredModel('background')
 
 export const AGY_PROVIDER_META: AiProviderMeta = {
   id: AGY_PROVIDER_ID,

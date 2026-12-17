@@ -3,6 +3,7 @@ import { basename, extname, resolve } from 'node:path'
 import { discoveredPathAdmission } from '../artifact-policy'
 import { isIndexableExtension, isJunkFileName } from '../scan-policy'
 import { rootAvailability } from '../root-availability'
+import { isBusyError, busyBackoffMs, warnBusyOnce } from '../storage/busy'
 
 export type PendingMetadataKind = 'remember' | 'discovered'
 
@@ -90,6 +91,10 @@ export class PendingMetadataIntake {
   private diskRetryTimer: NodeJS.Timeout | null = null
   private replayRetryAttempts = 0
   private replayRetryTimer: NodeJS.Timeout | null = null
+  /** the database write lock was busy during a replay: the replay is repeated after a growing pause (asynchronously) */
+  private busyReplayAttempts = 0
+  private busyReplayTimer: NodeJS.Timeout | null = null
+  static readonly MAX_BUSY_REPLAYS = 40
   /** Bounded backoff (ms) of replay retries after a state change (e.g. leaving 'full'): ~11s in total. */
   static readonly REPLAY_RETRY_DELAYS_MS: readonly number[] = [
     100, 250, 500, 1_000, 2_000, 3_000, 4_000,
@@ -232,6 +237,11 @@ export class PendingMetadataIntake {
       this.diskRetryTimer = null
     }
     this.diskRetryAttempts = 0
+    if (this.busyReplayTimer) {
+      clearTimeout(this.busyReplayTimer)
+      this.busyReplayTimer = null
+    }
+    this.busyReplayAttempts = 0
     this.clearReplayRetry()
   }
 
@@ -337,6 +347,24 @@ export class PendingMetadataIntake {
     this.replayRetryTimer.unref?.()
   }
 
+  private scheduleBusyReplay(): void {
+    if (
+      this.disposed ||
+      this.options.isStopped() ||
+      this.busyReplayTimer ||
+      this.intents.size === 0
+    )
+      return
+    if (this.busyReplayAttempts >= PendingMetadataIntake.MAX_BUSY_REPLAYS) return
+    const delayMs = busyBackoffMs(++this.busyReplayAttempts, 250, 5_000)
+    this.busyReplayTimer = setTimeout(() => {
+      this.busyReplayTimer = null
+      if (this.disposed || this.options.isStopped()) return
+      void this.triggerReplay(true)
+    }, delayMs)
+    this.busyReplayTimer.unref?.()
+  }
+
   async triggerReplay(isRetry = false): Promise<void> {
     if (!isRetry) this.replayRetryAttempts = 0
     if (this.replaying || this.intents.size === 0) return
@@ -353,13 +381,21 @@ export class PendingMetadataIntake {
       const ordered = [...remembers, ...discovered]
 
       let processedCount = 0
+      let busy = false
       for (const item of ordered) {
         if (this.disposed || this.options.isStopped() || !this.options.isEnabled()) break
         if (!this.isReadyForReplay()) break
         if (this.intents.get(item.path) !== item) continue
 
         if (item.kind === 'remember') {
-          const res = this.options.onRemember(item.path)
+          let res: ReturnType<PendingMetadataIntakeOptions['onRemember']>
+          try {
+            res = this.options.onRemember(item.path)
+          } catch (error) {
+            if (!isBusyError(error)) throw error
+            busy = true
+            break
+          }
           const outcome = typeof res === 'boolean' ? (res ? 'admitted' : 'denied') : res.outcome
           const reason = typeof res === 'object' ? res.reason : undefined
 
@@ -398,7 +434,14 @@ export class PendingMetadataIntake {
             continue
           }
 
-          const res = this.options.onDiscovered(item.path, currentStat)
+          let res: ReturnType<PendingMetadataIntakeOptions['onDiscovered']>
+          try {
+            res = this.options.onDiscovered(item.path, currentStat)
+          } catch (error) {
+            if (!isBusyError(error)) throw error
+            busy = true
+            break
+          }
           const outcome = typeof res === 'boolean' ? (res ? 'enrolled' : 'denied') : res.outcome
           const reason = typeof res === 'object' ? res.reason : undefined
 
@@ -431,6 +474,10 @@ export class PendingMetadataIntake {
         }
       }
 
+      if (busy) {
+        warnBusyOnce('pending-intake-replay', new Error('database is locked'))
+        this.scheduleBusyReplay()
+      } else this.busyReplayAttempts = 0
       if (this.intents.size === 0) {
         this.options.onLastError?.(undefined)
         this.clearReplayRetry()

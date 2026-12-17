@@ -279,8 +279,8 @@ describe('model ranking', () => {
     expect(ranked.at(-1)!.cheapest).toBe(false)
   })
 
-  it('defaults to the measured cheapest model', () => {
-    expect(AGY_OCR_DEFAULT_MODEL).toBe('gemini-3.8-flash-low')
+  it('defaults to the light Gemini 4 line at Low effort (not yet measured on this task)', () => {
+    expect(AGY_OCR_DEFAULT_MODEL).toBe('gemini-4-hydrogen-low')
   })
 })
 

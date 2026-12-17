@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentMessage } from '@genoffice/agent-core'
 import {
   AGY_CHAT_DEFAULT_MODEL,
-  AGY_DEFAULT_MODEL,
   AGY_KILL_GRACE_MS,
   agyAutoDetectHint,
   agyDefaultLocations,
@@ -290,7 +289,8 @@ describe('listAgyModels', () => {
     const first = await listAgyModels(CLI, deps)
     expect(first).toEqual({
       models: ['gemini-3.8-flash-low', 'claude-sonnet-4-6'],
-      defaultModel: AGY_DEFAULT_MODEL,
+      // the first Gemini the catalog lists (no Gemini 4 in it)
+      defaultModel: 'gemini-3.8-flash-low',
     })
     await listAgyModels(CLI, deps)
     expect(run).toHaveBeenCalledTimes(1)
@@ -325,7 +325,7 @@ describe('listAgyModels', () => {
     clearAgyModelsCache()
     const run = vi.fn(
       async () =>
-        'gemini-3.8-flash-low\tLow\ngemini-3.8-flash-high\tHigh\nclaude-sonnet-4-6\tClaude\n',
+        'gemini-4-hydrogen-low\tLow\ngemini-4-hydrogen-high\tHigh\nclaude-sonnet-5-5-medium\tClaude\n',
     )
     const deps = { ...fsDeps('win32', files), run, now: () => 0 }
     const res = await listAgyModels(CLI, deps)
@@ -942,6 +942,7 @@ describe('registry wiring', () => {
 
 describe('chat model sent to the CLI', () => {
   it('T16: a chat turn with no stored model sends the High default', async () => {
+    clearAgyChatDefaults() // earlier tests recorded catalogs for this path
     const child = new FakeChild()
     const { deps, spawned } = runDeps(child)
     const promise = chatAgy(
@@ -989,7 +990,7 @@ describe('chat model sent to the CLI', () => {
       timeoutMs: 60_000,
       effort: resolveAgyEffort({ task: 'ocr', model: AGY_OCR_DEFAULT_MODEL }),
     })
-    expect(args[args.indexOf('--model') + 1]).toBe('gemini-3.8-flash-low')
+    expect(args[args.indexOf('--model') + 1]).toBe('gemini-4-hydrogen-low')
     // the id already says "low", so no --effort is sent to override it
     expect(args).not.toContain('--effort')
   })

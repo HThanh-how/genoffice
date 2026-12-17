@@ -11,7 +11,8 @@
     "./redact-core": "./src/redact-core.ts",
     "./app-control": "./src/app-control.ts",
     "./app-action-preload": "./src/app-action-preload.ts",
-    "./mind-map": "./src/mind-map.ts"
+    "./mind-map": "./src/mind-map.ts",
+    "./error-copy": "./src/error-copy.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

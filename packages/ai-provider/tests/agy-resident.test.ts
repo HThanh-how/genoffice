@@ -918,7 +918,7 @@ describe('agy resident transport', () => {
       const config = { apiKey: '', model: '', cliPath: '/nonexistent/agy' }
       const modelOf = (args: string[]) => args[args.indexOf('--model') + 1]
       await prewarmAgy(config, mock.deps)
-      expect(modelOf(mock.spawned[0]!.args)).toBe('gemini-3.8-flash-high')
+      expect(modelOf(mock.spawned[0]!.args)).toBe('gemini-4-hydrogen-high')
 
       const child = mock.children[0]!
       const turn = streamAgy(
@@ -969,7 +969,7 @@ describe('agy resident transport', () => {
 
       await prewarmAgy({ apiKey: '', model: '', cliPath: '/nonexistent/agy' }, mock.deps)
       const modelOf = (args: string[]) => args[args.indexOf('--model') + 1]
-      expect(modelOf(mock.spawned[0]!.args)).toBe('gemini-3.8-flash-high')
+      expect(modelOf(mock.spawned[0]!.args)).toBe('gemini-4-hydrogen-high')
 
       const turn = streamAgy(
         { apiKey: '', model: 'gemini-3.1-pro-high', cliPath: '/nonexistent/agy' },

@@ -14,7 +14,8 @@ import { resolveToolName } from './agy-tool-repair'
  * Each is the fallback of the other: when one yields nothing readable, the turn is asked once more
  * the other way (see streamAgyTurn).
  *
- * Measured on agy 1.3.2 (gemini-3.8-flash-low, n = 5 per arm, 2026-10-09): schema-first showed no
+ * Measured on agy 1.3.2 (gemini-3.8-flash-low, a model the CLI no longer lists; history, not yet
+ * repeated on Gemini 4; n = 5 per arm, 2026-10-09): schema-first showed no
  * extra model round (agy's closing `finish` step is local, 0.02 s), +2.1% input tokens, and the
  * same wall time (-7%, within noise) as the text protocol; every long argument (about 1k to 1.4k
  * characters with quotes, backslashes, newlines and Vietnamese diacritics) came back exact in both.

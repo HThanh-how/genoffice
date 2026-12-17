@@ -71,10 +71,14 @@ chọn 32,768. Các mức trần còn lại là 16,384 khi trống ≥6 GiB, 8,1
 của model, gồm system/tool schema. Tràn context báo lỗi rõ ràng, không tự bỏ system prompt.
 Output theo caller, tối đa 16,384 và phần context còn lại; stop reason báo khi chạm giới hạn.
 
-CPU là mặc định. `auto`/`vulkan` là tùy chọn chủ động; installer chỉ gói backend CPU của nền
-tảng build (mac-arm64 dùng binary có Metal nhưng `gpu:false`). GPU backend phải được triển
-khai riêng. Vulkan trên Radeon 780M từng segfault khi load; không tự bật GPU. Host riêng giữ
-crash native khỏi kéo renderer/main chết. Chọn **6 luồng** mặc định: gần tốc độ 8 luồng nhưng
+Mặc định `auto` cho cài mới (người đã chọn `cpu`/`vulkan` giữ nguyên lựa chọn): dùng Vulkan khi máy có
+driver chạy được, tự lùi về CPU khi khởi tạo lỗi, quá 45 s, thiếu RAM trống (< 3,25 GiB) hoặc lần chạy GPU
+trước đó chưa kết thúc (ghi chú `genoffice-local-llm-gpu.guard` trong thư mục tạm; chọn `vulkan` để thử lại).
+Installer Windows x64 gói thêm `@node-llama-cpp/win-x64-vulkan` (72 MiB giải nén, khoảng +9 MB trong
+installer); không gói CUDA; Linux/macOS không đổi (mac-arm64 dùng binary Metal nhưng `gpu:false` khi chọn CPU).
+Backend thực tế (kèm tên GPU, và lý do nếu phải lùi) hiện trong Cài đặt. Bản cũ từng ghi Vulkan trên Radeon 780M
+segfault khi load; với node-llama-cpp 3.22.3 đã đo: 14 lần nạp trong Electron utilityProcess và 6 lần trong
+Node, ctx 4096/16384/32768, không lỗi. Host riêng giữ crash native khỏi kéo renderer/main chết. Chọn **6 luồng** mặc định: gần tốc độ 8 luồng nhưng
 chừa CPU cho giao diện; 16 luồng thực tế không hoàn tất trong timeout benchmark.
 
 ## Số đo trên Windows 11
@@ -140,7 +144,7 @@ Smoke Electron thật đã qua: hai câu tiếng Việt, reasoning không lẫn 
 lượt, unload và shutdown chờ exit. Buffer SHA 4 MiB giảm số lần đọc bất đồng bộ trên Windows;
 lượt không ASAR đo verify 1.903 s, backend 0.033 s, load model 2.407 s, context 1.176 s;
 toàn smoke 9.432 s. Mô phỏng ASAR + dependency unpacked CPU cũng đã qua, toàn smoke 17.562 s
-trong lượt đo khác. Test cấu hình kiểm closure JS của native addon và loại backend GPU.
+trong lượt đo khác. Test cấu hình kiểm closure JS của native addon, gói Vulkan Windows x64 và loại CUDA/Vulkan Linux.
 
 | Kiểm tra                                      | Kết quả                                                                                                                                                  |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,7 +1,7 @@
 import { startJunkPurge } from './runtime/junk-purge'; import { enqueueIncompletePaged } from './runtime/poll-intake'; import { appendBootstrapLog } from './bootstrap-log'; import { currentIndexingPolicy } from '../fork/indexing-policy-bus'; import { WorkerHost } from './runtime/worker-host'; import { VectorGate } from './runtime/vector-gate'; import { QueueLanes, EXTRACT_SLICE_MS, EMBED_SLICE_MS } from './runtime/queue-lanes'; import { QueueWatchdog, blockedReasonOf, type QueueProbe } from './runtime/queue-health'; import { HeldRootPaths } from './runtime/held-root-paths'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'; import { CachedOcrRecovery } from './runtime/ocr-recovery'; import { OcrSourceRecovery } from './runtime/ocr-source-recovery'
 import { folderPauses } from './folder-pause'; import { dirname, join, resolve } from 'node:path'; import { rootAvailability } from './root-availability'
-import { writeExtractedContentSliced, getValidatedFreeDiskBytes } from './runtime/content-write-budget'
+import { writeExtractedContentSliced, getValidatedFreeDiskBytes } from './runtime/content-write-budget'; import { retryBusyQuiet, warnBusyOnce, isBusyError } from './storage/busy'; import { WalPressure } from './storage/wal'
 import type { Worker } from 'node:worker_threads'
 import type { DocumentIndexProgress } from '@genoffice/agent-core'; import type { FolderIndexProgress } from './folder-progress'; import type { DocumentIndexStorageDiagnostics, DocumentIndexMigrationDiagnostics, IndexingBlockReason, IndexingNow } from '../../shared/fork/document-index-api'
 import type { DocumentMemoryStatus } from '../../shared/home-api'; import { DocumentMemoryStore, type FolderChunkProgress, type DocumentMemoryStats, type FileEnrollmentOutcome, type FileEnrollmentResult } from './store'; import { StatusAggregates, createThreadFetcher } from './runtime/status-aggregates'
@@ -58,7 +58,7 @@ export class DocumentMemoryManager {
   private readonly chunkUpgrade: ChunkUpgradeCoordinator; private readonly embeddingMigration: EmbeddingMigration
   private readonly admissionRetry = new AdmissionRetry({ refresh: async () => { const s = await this.maintScheduler.refreshAccountingAsync(); return s.measurementStatus === 'fresh' && !s.isDegraded }, resume: () => void this.poll(), isActive: () => this.enabled && !this.stopped && !isIndexingPaused() })
   private async runCounterBackfill(): Promise<void> {
-    try { await new Promise<void>((r) => setImmediate(r)); while (!this.stopped && this.store.backfillCounters()) { await new Promise<void>((r) => setImmediate(r)) } } catch { /* ignore */ }
+    try { await new Promise<void>((r) => setImmediate(r)); while (!this.stopped && (await retryBusyQuiet('counter-backfill', () => this.store.backfillCounters(), { shouldContinue: () => !this.stopped }))) { await new Promise<void>((r) => setImmediate(r)) } } catch { /* ignore */ }
   }
   private ocrHostInput(): OcrHostInput {
     return { sourceRoot: (p) => rootAvailability.rootOf(p), sourceAvailable: (p) => rootAvailability.checkPath(p), sourceSelectable: (p) => !folderPauses.paused(p) && rootAvailability.selectable(p), sourceOffline: (p) => rootAvailability.observe(rootAvailability.rootOf(p), false), onSourcesRecovered: (clear) => this.sourceRecovery.subscribe(clear), store: this.store, isEnabled: () => this.isEnabled(), isStopped: () => this.stopped, admission: this.admission, maintScheduler: this.maintScheduler, budgetCoord: this.budgetCoord, dbDir: dirname(this.dbPath), workerTimeoutMs: this.workerTimeoutMs, askWorker: (req, timeout) => this.ask(req as any, timeout), reindex: (path) => { const p = resolve(path); this.invalidatePath(p); this.enqueue(p, true) } }
@@ -93,7 +93,7 @@ export class DocumentMemoryManager {
     this.freshnessCoord = new FreshnessCoordinator({
       store: this.store, tombstoneGraceMs: options.tombstoneGraceMs, stabilityRetryScheduleMs: options.stabilityRetryScheduleMs,
       onEnqueue: (p, prior, bytes) => this.enqueue(p, prior, bytes), onTombstone: async (p) => { this.pendingIntake.remove(p); await this.store.tombstoneSliced(p) },
-      onInvalidatePath: (p) => this.invalidatePath(p), isStopped: () => this.stopped, isEnabled: () => this.enabled, intakeAdapter: this.pendingIntake.getAdapter(),
+      onInvalidatePath: (p) => this.invalidatePath(p), isStopped: () => this.stopped, isEnabled: () => this.enabled, intakeAdapter: this.pendingIntake.getAdapter(), walPressure: new WalPressure(this.dbPath, { onPressure: () => { void this.maintScheduler?.runWalCheckpoint() } }),
     })
     const embeddingConfig = readActiveEmbeddingConfig(this.settingsDir)
     this.budgetCoord = new StorageBudgetCoordinator({
@@ -164,7 +164,7 @@ export class DocumentMemoryManager {
     if (!this.enabled || !this.budgetCoord.isWriteReady() || !this.syncAdmissionCoord.isReady()) {
       const res = this.pendingIntake.enqueue(p, 'remember'); const r = this.syncAdmissionCoord.getLastRejectionReason() ?? res.reason; if (r) this.lastError = r; return
     }
-    const admitted = this.store.remember(p)
+    let admitted: boolean; /* busy database: park the request in the pending intake, it replays when the lock is free */ try { admitted = this.store.remember(p) } catch (error) { if (!isBusyError(error)) throw error; warnBusyOnce('remember', error); this.pendingIntake.enqueue(p, 'remember', undefined, 'database busy'); void this.pendingIntake.triggerReplay(); return }
     if (!admitted) {
       const r = this.syncAdmissionCoord.getLastRejectionReason(); const res = this.pendingIntake.enqueue(p, 'remember', undefined, r); if (r || res.reason) this.lastError = r ?? res.reason; return
     }
@@ -315,7 +315,8 @@ export class DocumentMemoryManager {
   }
   private async recordTransientSafe(p: string, err: string, gen: number, ep: number): Promise<void> {
     const meta = await statMeta(p); if (!this.stopped && !this.budgetCoord.isWriteReady()) { try { this.ensureWorker() } catch { /* next poll retries */ } await this.budgetCoord.waitForWriteReady(Math.min(this.workerTimeoutMs, 10_000)) } // a stall recycle revokes write-ready; keep the failure instead of dropping it
-    if (!this.stopped && this.budgetCoord.isWriteReady() && this.isCurrent(p, gen, ep)) this.store.recordTransientError(p, err, meta)
+    if (this.stopped || !this.budgetCoord.isWriteReady() || !this.isCurrent(p, gen, ep)) return
+    await retryBusyQuiet('recordTransientError', () => this.store.recordTransientError(p, err, meta), { shouldContinue: () => !this.stopped && this.isCurrent(p, gen, ep) }) // bounded async retries while the worker holds the lock; never unhandled
   }
   async triggerAnnSync(spaceId?: string) { const sp = spaceId ?? this.embeddingCoord.currentProfile.embeddingId; const meta = this.store.getAnnCanonicalMeta(sp); return AnnHostAdmissionCoordinator.dispatchAnnRebuild({ admission: this.admission, maintScheduler: this.maintScheduler, budgetCoord: this.budgetCoord, askWorker: (req, t) => this.ask(req, t, true), spaceId: sp, dimensions: this.embeddingCoord.currentProfile.dimensions, vectorCount: meta.canonicalCount, targetGeneration: meta.desiredGeneration, workerTimeoutMs: this.workerTimeoutMs, isStopped: () => this.stopped }) }
   currentGeneration(path: string): number { return this.pathGeneration.get(resolve(path)) ?? 0 }

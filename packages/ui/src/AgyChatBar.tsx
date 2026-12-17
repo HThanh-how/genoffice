@@ -8,6 +8,8 @@ export interface AgyBarModel {
   label: string
   group: string | null
   relativeCost: number
+  /** false when `relativeCost` is an unmeasured estimate (shown with a leading "~") */
+  costMeasured?: boolean
   speed: 'fast' | 'balanced' | 'slow'
   /** false when the person switched this model off in the AGY model settings */
   enabled?: boolean
@@ -1304,7 +1306,11 @@ export function AgyChatBar({
                   <span className={`agy-bar-pill is-${model.speed}`}>{speedLabel(model)}</span>
                 </span>
                 <span className="agy-bar-menu-sub">
-                  {model.relativeCost <= 1 ? d.costBase : fill(d.cost, { n: model.relativeCost })}
+                  {model.relativeCost <= 1
+                    ? d.costBase
+                    : fill(d.cost, {
+                        n: `${model.costMeasured === false ? '~' : ''}${model.relativeCost}`,
+                      })}
                 </span>
               </button>
             )

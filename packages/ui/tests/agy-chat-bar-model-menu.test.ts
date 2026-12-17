@@ -328,3 +328,41 @@ describe('a model the person switched off is never offered (G6)', () => {
     host.remove()
   })
 })
+
+describe('quota cost estimates are marked as such (Gemini 4)', () => {
+  it('shows a leading "~" for an unmeasured cost and a plain number for a measured one', async () => {
+    const state = stateOf('gemini-4-hydrogen-high', [], ['gemini-4-hydrogen-high', HIGH])
+    state.models = [
+      {
+        id: 'gemini-4-hydrogen-high',
+        label: 'Gemini 4 Hydrogen High',
+        group: 'Gemini Models',
+        relativeCost: 3.4,
+        costMeasured: false,
+        speed: 'slow',
+        enabled: true,
+      },
+      {
+        id: HIGH,
+        label: 'Gemini 3.8 Flash High',
+        group: 'Gemini Models',
+        relativeCost: 3.4,
+        costMeasured: true,
+        speed: 'slow',
+        enabled: true,
+      },
+    ]
+    const f = mountBar({ getAgyChatState: async () => state } as AgyBarApi)
+    await act(async () => f.root.render(createElement(AgyChatBar, { lang: 'en', api: f.bridge })))
+    await act(async () => {})
+    const options = await openMenu(f.host)
+    const sub = (label: string) =>
+      options.find((b) => b.textContent?.includes(label))!.querySelector('.agy-bar-menu-sub')!
+        .textContent!
+    expect(sub('Gemini 4 Hydrogen High')).toContain('~3.4')
+    expect(sub('Gemini 3.8 Flash High')).toContain('3.4')
+    expect(sub('Gemini 3.8 Flash High')).not.toContain('~')
+    act(() => f.root.unmount())
+    f.host.remove()
+  })
+})

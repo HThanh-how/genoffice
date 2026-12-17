@@ -19,6 +19,7 @@ import { mediaKindOfPath } from '../media/media-kinds'
 import { MediaMetadataFiller } from '../media/media-filler'
 import { MAX_DOCUMENT_BYTES } from '../folder-scan'
 import type { PendingMetadataIntakeAdapter } from './pending-metadata-intake'
+import { retryBusy } from '../storage/busy'
 
 export type StatOutcome =
   | { kind: 'file'; mtimeMs: number; sizeBytes: number }
@@ -43,6 +44,8 @@ export interface FreshnessCoordinatorOptions {
   stabilityRetryScheduleMs?: number[]
   intakeAdapter?: PendingMetadataIntakeAdapter
   roots?: RootAvailability
+  /** Holds writers back while the write-ahead log is over budget (a checkpoint is blocked by a reader). */
+  walPressure?: { relief(shouldContinue?: () => boolean): Promise<void> }
 }
 
 const RENAME_HASH_MAX_BYTES = 64 * 1024 * 1024
@@ -73,7 +76,10 @@ function addCandidate(map: Map<number, MissingCandidate[]>, c: MissingCandidate)
   else map.set(c.sizeBytes, [c])
 }
 
-function createYielder(intervalMs = 8): () => Promise<void> {
+/** Work slice of the folder reconcile on the main thread: the event loop gets a turn after this many ms (target <= 25). */
+export const RECONCILE_SLICE_MS = 8
+
+function createYielder(intervalMs = RECONCILE_SLICE_MS): () => Promise<void> {
   let last = Date.now()
   return async () => {
     if (Date.now() - last >= intervalMs) {
@@ -105,6 +111,16 @@ export class FreshnessCoordinator {
   constructor(private readonly options: FreshnessCoordinatorOptions) {
     this.tombstoneGraceMs = options.tombstoneGraceMs ?? 300_000
     this.stabilityRetryScheduleMs = options.stabilityRetryScheduleMs ?? [15_000, 30_000, 60_000]
+  }
+
+  /**
+   * Runs a write step of the main thread. While the indexing worker holds the database write lock the step waits
+   * asynchronously (the connection itself waits only ~150 ms per attempt) instead of freezing the event loop.
+   */
+  private async writeStep<T>(fn: () => T | Promise<T>): Promise<T> {
+    const running = (): boolean => !this.options.isStopped?.()
+    await this.options.walPressure?.relief(running)
+    return retryBusy(fn, { shouldContinue: running })
   }
 
   private get roots(): RootAvailability {
@@ -257,17 +273,40 @@ export class FreshnessCoordinator {
     const result = { added: 0, changed: 0, moved: 0, removed: 0 }
     if (this.options.isStopped?.()) return result
     if (!(await this.roots.confirmPath(root))) return result
+    const maybeYield = createYielder()
     const seen = new Set<string>()
-    for (const path of files.keys()) seen.add(pathKey(path))
+    // hundreds of thousands of paths: a synchronous loop here is a stall of its own, so it takes turns like the rest
+    for (const path of files.keys()) {
+      seen.add(pathKey(path))
+      await maybeYield()
+    }
     const candidates = new Map<number, MissingCandidate[]>()
     const gone: StoredDocument[] = []
-    const maybeYield = createYielder()
+    // Files whose stored row already matches the disk (indexed, same mtime and size) need no enrolment at all: the
+    // page read below has what is needed to tell, so the common case costs no further statement per file.
+    const unchanged = new Set<string>()
+    let sourceFaults: Set<string>
+    try {
+      sourceFaults = this.store.ocr.sourceFaultPaths()
+    } catch {
+      sourceFaults = new Set()
+    }
 
     for (let afterId = 0; ;) {
       const page = this.store.documentsUnderPage(root, afterId, 500)
       if (!page.length) break
       afterId = page[page.length - 1]!.id
       for (const row of page) {
+        const onDisk = row.status === 'ready' ? files.get(row.path) : undefined
+        if (
+          onDisk &&
+          row.mtimeMs === onDisk.mtimeMs &&
+          row.sizeBytes === onDisk.sizeBytes &&
+          !row.contentEvicted &&
+          !sourceFaults.has(row.path) &&
+          !mediaKindOfPath(row.path)
+        )
+          unchanged.add(pathKey(row.path))
         if (seen.has(pathKey(row.path))) continue
         await maybeYield()
         if (this.options.isStopped?.()) return result
@@ -282,11 +321,12 @@ export class FreshnessCoordinator {
     for (const [path, meta] of files) {
       if (this.options.isStopped?.()) return result
       await maybeYield()
+      if (unchanged.has(pathKey(path))) continue
       if (this.store.documentByPath(path)) {
-        if (this.indexDiscoveredFile(path, meta)) result.changed++
+        if (await this.writeStep(() => this.indexDiscoveredFile(path, meta))) result.changed++
         continue
       }
-      const outcome = await this.enrollNew(path, meta, candidates)
+      const outcome = await this.writeStep(() => this.enrollNew(path, meta, candidates))
       if (outcome === 'moved') result.moved++
       else if (outcome === 'indexed') result.added++
     }
@@ -494,8 +534,9 @@ export class FreshnessCoordinator {
     for (const { path, meta } of present) {
       if (this.options.isStopped?.()) return
       await maybeYield()
-      if (this.store.documentByPath(path)) this.indexDiscoveredFile(path, meta)
-      else await this.enrollNew(path, meta, candidates)
+      if (this.store.documentByPath(path))
+        await this.writeStep(() => this.indexDiscoveredFile(path, meta))
+      else await this.writeStep(() => this.enrollNew(path, meta, candidates))
     }
   }
 
@@ -546,13 +587,13 @@ export class FreshnessCoordinator {
       ) {
         const meta = { mtimeMs: outcome.file.mtimeMs, sizeBytes: outcome.file.sizeBytes }
         if (this.store.documentByPath(path)) {
-          this.indexDiscoveredFile(path, meta)
+          await this.writeStep(() => this.indexDiscoveredFile(path, meta))
         } else {
           const candidates = new Map<number, MissingCandidate[]>()
           for (const entry of this.missing.values()) {
             if (entry.candidate) addCandidate(candidates, entry.candidate)
           }
-          await this.enrollNew(path, meta, candidates)
+          await this.writeStep(() => this.enrollNew(path, meta, candidates))
         }
       }
     } else if (outcome.kind === 'gone') {
@@ -635,7 +676,7 @@ export class FreshnessCoordinator {
     if (check.kind === 'fresh') return true
     this.options.onInvalidatePath?.(path)
     if (check.kind === 'modified') {
-      this.indexDiscoveredFile(path, check.meta)
+      await this.writeStep(() => this.indexDiscoveredFile(path, check.meta))
     } else {
       this.markMissing(path)
     }

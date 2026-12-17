@@ -144,7 +144,11 @@ export function AgyChatModelsSettings() {
               )}
             </div>
             <div className="set-field-desc">
-              {model.id} · {speed} · {d.cost.replace('{n}', String(model.relativeCost))}
+              {model.id} · {speed} ·{' '}
+              {d.cost.replace(
+                '{n}',
+                `${model.costMeasured === false ? '~' : ''}${model.relativeCost}`,
+              )}
             </div>
           </div>
         </div>

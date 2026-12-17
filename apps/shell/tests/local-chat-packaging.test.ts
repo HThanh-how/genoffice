@@ -4,42 +4,66 @@ import { existsSync, readFileSync } from 'node:fs'
 import { it, expect } from 'vitest'
 
 const require = createRequire(__filename)
-it('ships the native CPU dependency closure, excludes other platforms and GPU packages, and emits ESM host', () => {
+it('ships the native CPU and Windows Vulkan backends, excludes other platforms and CUDA, and emits ESM host', () => {
   const config = require('../electron-builder.cjs')
   expect(config.asarUnpack).toContain('out/main/local-llm-host.mjs')
   expect(config.asarUnpack).toContain('node_modules/node-llama-cpp/**')
   expect(config.asarUnpack).toContain('node_modules/@node-llama-cpp/**')
   expect(config.asarUnpack).toContain('node_modules/lifecycle-utils/**')
   expect(config.files).toContain('!node_modules/@node-llama-cpp/**')
-  expect(config.files).toContain('node_modules/@node-llama-cpp/${os}-${arch}{,-metal}/**')
+  expect(config.files).toContain('node_modules/@node-llama-cpp/${os}-${arch}{,-metal,-vulkan}/**')
   expect(config.files).toContain('!node_modules/@node-llama-cpp/*cuda*/**')
-  expect(config.files).toContain('!node_modules/@node-llama-cpp/*vulkan*/**')
+  // the Vulkan backend is shipped for Windows only; the Linux package is kept out explicitly
+  expect(config.files).toContain('!node_modules/@node-llama-cpp/linux-*-vulkan/**')
+  expect(config.files).not.toContain('!node_modules/@node-llama-cpp/*vulkan*/**')
   const root = join(__dirname, '../..')
   const { FileMatcher } = require('app-builder-lib/out/fileMatcher')
   const repository = join(root, '..')
-  const filter = new FileMatcher(
-    repository,
-    repository,
-    (pattern: string) => pattern.replaceAll('${os}', 'win').replaceAll('${arch}', 'x64'),
-    config.files,
-  ).createFilter()
+  const filterFor = (os: string, arch: string) =>
+    new FileMatcher(
+      repository,
+      repository,
+      (pattern: string) => pattern.replaceAll('${os}', os).replaceAll('${arch}', arch),
+      config.files,
+    ).createFilter()
+  const filter = filterFor('win', 'x64')
   const file = { isDirectory: () => false }
+  const shipped = (build: ReturnType<typeof filterFor>, backend: string, name = 'runtime.node') =>
+    build(join(repository, `node_modules/@node-llama-cpp/${backend}/bins/${name}`), file)
   expect(
     filter(
       join(repository, 'node_modules/@node-llama-cpp/win-x64/bins/win-x64/llama-addon.node'),
       file,
     ),
   ).toBe(true)
+  // Windows x64: the CPU build and the Vulkan build, with the DLLs the Vulkan addon loads
+  for (const name of [
+    'llama-addon.node',
+    'ggml-vulkan.dll',
+    'ggml-base.dll',
+    'llama.vulkan.v0.9.0.dll',
+  ])
+    expect(shipped(filter, 'win-x64-vulkan', `win-x64-vulkan/${name}`)).toBe(true)
+  expect(
+    filter(join(repository, 'node_modules/@node-llama-cpp/win-x64-vulkan/package.json'), file),
+  ).toBe(true)
   for (const backend of [
     'win-x64-cuda',
     'win-x64-cuda-ext',
-    'win-x64-vulkan',
     'win-arm64',
     'linux-x64',
+    'linux-x64-vulkan',
   ])
-    expect(
-      filter(join(repository, `node_modules/@node-llama-cpp/${backend}/bins/runtime.node`), file),
-    ).toBe(false)
+    expect(shipped(filter, backend)).toBe(false)
+  // other targets: unchanged, and none of them picks up the Windows Vulkan package
+  const linux = filterFor('linux', 'x64')
+  expect(shipped(linux, 'linux-x64')).toBe(true)
+  for (const backend of ['linux-x64-vulkan', 'linux-x64-cuda', 'win-x64-vulkan', 'win-x64'])
+    expect(shipped(linux, backend)).toBe(false)
+  const mac = filterFor('mac', 'arm64')
+  expect(shipped(mac, 'mac-arm64-metal')).toBe(true)
+  for (const backend of ['win-x64-vulkan', 'linux-x64-vulkan', 'mac-x64'])
+    expect(shipped(mac, backend)).toBe(false)
   for (const name of ['shell', 'docs', 'sheets', 'slides'])
     expect(readFileSync(join(root, name, 'electron.vite.config.ts'), 'utf8')).toContain(
       'localLlmHostPlugin()',

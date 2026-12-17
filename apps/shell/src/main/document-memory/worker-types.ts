@@ -82,6 +82,11 @@ export type WorkerRequest =
       type: 'vacuum-step'
     }
   | {
+      /** Checkpoint the write-ahead log off the main thread (PASSIVE; `truncate` also shrinks the file when little is left) */
+      type: 'wal-checkpoint'
+      truncate?: boolean
+    }
+  | {
       /** One bounded slice of the one-time junk purge (see runtime/junk-purge.ts) */
       type: 'junk-purge-step'
     }

@@ -169,8 +169,13 @@ describe('resolveChatModel', () => {
       resolveChatModel(undefined, {
         models: ['gemini-3.8-flash-low', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-high'],
       }),
+    ).toBe('gemini-3.8-flash-high') // an old CLI without Gemini 4 keeps the last 3.x default
+    expect(resolveChatModel('', { models: ['gemini-3.8-flash-high'] })).toBe(
+      'gemini-3.8-flash-high',
+    )
+    expect(
+      resolveChatModel(undefined, { models: ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-high'] }),
     ).toBe(AGY_CHAT_DEFAULT_MODEL)
-    expect(resolveChatModel('', { models: ['gemini-3.8-flash-high'] })).toBe(AGY_CHAT_DEFAULT_MODEL)
   })
 
   it('T08: nothing stored and High is absent -> the first Gemini the CLI actually reports', () => {

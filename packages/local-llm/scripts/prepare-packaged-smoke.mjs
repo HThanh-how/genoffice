@@ -11,11 +11,12 @@ const source = join(root, '.tooling/local-llm-packed/source')
 await mkdir(join(source, 'out/main'), { recursive: true })
 for (const [relative, directory] of nativeRuntimePackages(root))
   await cp(directory, join(source, relative), { recursive: true })
-await cp(
-  join(root, 'node_modules/@node-llama-cpp/win-x64'),
-  join(source, 'node_modules/@node-llama-cpp/win-x64'),
-  { recursive: true },
-)
+for (const backend of ['win-x64', 'win-x64-vulkan'])
+  await cp(
+    join(root, 'node_modules/@node-llama-cpp', backend),
+    join(source, 'node_modules/@node-llama-cpp', backend),
+    { recursive: true },
+  )
 await cp(
   join(root, 'packages/local-llm/dist/host.mjs'),
   join(source, 'out/main/local-llm-host.mjs'),
@@ -40,4 +41,4 @@ await build({
 await createPackageWithOptions(source, join(root, '.tooling/local-llm-packed/app.asar'), {
   unpack: '**',
 })
-console.log('Prepared ASAR + unpacked native dependency closure (CPU only)')
+console.log('Prepared ASAR + unpacked native dependency closure (CPU + Vulkan)')
